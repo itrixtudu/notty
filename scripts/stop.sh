@@ -14,7 +14,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 find_notty_pids() {
   {
     # Find processes matching specific notty scripts
-    ps aux | grep -E "node.*(server\.js|scripts/dev-ui\.mjs)" | grep -v grep | awk '{print $2}'
+    ps aux | grep -E "node.*(server\.js|scripts/(dev/)?dev-ui\.mjs)" | grep -v grep | awk '{print $2}'
 
     # Find Next.js dev server processes
     ps aux | grep -E "node.*next.*dev" | grep -v grep | awk '{print $2}'

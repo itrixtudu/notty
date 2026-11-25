@@ -256,3 +256,33 @@ test('ingestion cannot normalize malformed queries into legacy successful-query 
     assert.equal(result.records.findings[0].blocking, true);
   }
 });
+
+
+test('review freezes exact DNS and IP alternatives without promoting hostname-only evidence', async t => {
+  const { loadEvidenceInputs } = await import('../lib/guard/ingestion.js');
+  const { compileNetworkArtifact } = await import('../lib/guard/network.js');
+  const { createRuntimeCandidateGraphRecords, runtimeReviewScope } = await import('../lib/guard/review/runtime-adapter.js');
+  const loaded = await loadEvidenceInputs([writeEvidence(t, [query(), answer(), connection()])]);
+  const policy = compileNetworkArtifact(loaded.records);
+  const current = { ...candidate([]), rules: policy.spec.egress };
+  const graph = createRuntimeCandidateGraphRecords(runtimeReviewScope(current), current);
+  const choices = graph.records.proposals;
+  assert.equal(choices.length, 2);
+  assert.equal(new Set(choices.map(proposal => proposal.networkChoiceGroupId)).size, 1);
+  assert.deepEqual(choices.map(proposal => [proposal.networkChoiceMode, proposal.intent.peer.value]).sort(), [
+    ['managed-dns', 'api.example.com'], ['observed-ip', '203.0.113.10/32'],
+  ]);
+  const ipOnly = { ...candidate([]), rules: [{ destination: '203.0.113.10/32', protocol: 'tcp', ports: [443],
+    observations: [{ address: '203.0.113.10', dnsName: 'unverified.example.com', decision: connection() }] }] };
+  const ipGraph = createRuntimeCandidateGraphRecords(runtimeReviewScope(ipOnly), ipOnly);
+  assert.equal(ipGraph.records.proposals.length, 1);
+  assert.equal(ipGraph.records.proposals[0].networkChoiceGroupId, undefined);
+  const ambiguous = structuredClone(current);
+  ambiguous.rules[0].destination = '203.0.113.10/32';
+  ambiguous.rules[0].observations[0].dnsChain.push({
+    ...ambiguous.rules[0].observations[0].dnsChain[0], dnsName: 'another.example.com',
+  });
+  const ambiguousGraph = createRuntimeCandidateGraphRecords(runtimeReviewScope(ambiguous), ambiguous);
+  assert.equal(ambiguousGraph.records.proposals.length, 1);
+  assert.equal(ambiguousGraph.records.proposals[0].networkChoiceGroupId, undefined);
+});

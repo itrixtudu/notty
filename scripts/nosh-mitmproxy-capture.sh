@@ -23,6 +23,12 @@ Optional:
   --listen-host ADDRESS       default: 127.0.0.1
   --listen-port PORT          default: 8080
   --confdir ABSOLUTE          default: CAS_ROOT/mitmproxy-conf
+  --phase build|dev|run       default: build
+  --purpose evidence|debug|inspection
+  --scan-rules ABSOLUTE       private JSON keyword rules for runtime inspection
+  --flows ABSOLUTE            required for debug; private native flow archive
+  --debug-log ABSOLUTE        required for debug; private capture diagnostics
+  --upstream-ca ABSOLUTE      optional mounted public CA for origin TLS verification
   --max-body-bytes BYTES      default: 536870912
   --max-cas-bytes BYTES       default/hard limit: 8589934592
   --max-cas-objects COUNT     default/hard limit: 10000
@@ -62,10 +68,16 @@ addon_path="$script_dir/nosh-mitmproxy-addon.py"
 collector_image_digest=''
 collector_addon_digest=''
 collector_wrapper_digest=''
+capture_phase='build'
+capture_purpose='evidence'
+flow_path=''
+debug_path=''
+upstream_ca=''
+scan_rules=''
 
 while (($#)); do
   case "$1" in
-    --run-id|--run-root|--evidence|--cas-root|--mode|--content-manifest|--listen-host|--listen-port|--confdir|--max-body-bytes|--max-cas-bytes|--max-cas-objects|--mitmdump-bin|--addon|--image-digest|--addon-digest|--wrapper-digest)
+    --run-id|--run-root|--evidence|--cas-root|--mode|--content-manifest|--listen-host|--listen-port|--confdir|--max-body-bytes|--max-cas-bytes|--max-cas-objects|--mitmdump-bin|--addon|--image-digest|--addon-digest|--wrapper-digest|--phase|--purpose|--flows|--debug-log|--upstream-ca|--scan-rules)
       (($# >= 2)) || die "$1 requires a value"
       case "$1" in
         --run-id) run_id="$2" ;;
@@ -85,6 +97,12 @@ while (($#)); do
         --image-digest) collector_image_digest="$2" ;;
         --addon-digest) collector_addon_digest="$2" ;;
         --wrapper-digest) collector_wrapper_digest="$2" ;;
+        --phase) capture_phase="$2" ;;
+        --purpose) capture_purpose="$2" ;;
+        --scan-rules) scan_rules="$2" ;;
+        --flows) flow_path="$2" ;;
+        --debug-log) debug_path="$2" ;;
+        --upstream-ca) upstream_ca="$2" ;;
       esac
       shift 2
       ;;
@@ -105,6 +123,19 @@ case "$capture_mode" in
   observe|offline-replay|live-buffer-verify) ;;
   *) die '--mode is missing or invalid' ;;
 esac
+case "$capture_phase" in build|dev|run) ;; *) die '--phase must be build, dev, or run' ;; esac
+case "$capture_purpose" in evidence|debug|inspection) ;; *) die 'invalid capture purpose' ;; esac
+if [[ "$capture_purpose" == inspection ]]; then
+  [[ "$capture_phase" != build && "$capture_mode" == observe && "$scan_rules" == /* ]] || die 'inspection requires runtime observe and --scan-rules'
+else
+  [[ -z "$scan_rules" ]] || die '--scan-rules requires runtime inspection'
+fi
+if [[ "$capture_purpose" == debug || ( "$capture_purpose" == inspection && -n "$flow_path" ) ]]; then
+  [[ "$capture_mode" == observe ]] || die 'debug capture supports observe mode only'
+  [[ "$flow_path" == /* && "$debug_path" == /* ]] || die 'debug capture requires absolute --flows and --debug-log'
+else
+  [[ -z "$flow_path" && -z "$debug_path" ]] || die 'private debug outputs require --purpose debug'
+fi
 [[ "$evidence_path" == /* ]] || die '--evidence must be absolute'
 [[ "$cas_root" == /* ]] || die '--cas-root must be absolute'
 [[ "$run_root" == /* && "$run_root" != / ]] || die '--run-root must be an absolute private boundary other than /'
@@ -125,6 +156,14 @@ require_run_child() {
 
 require_run_child "$evidence_path"
 require_run_child "$cas_root"
+if [[ -n "$scan_rules" ]]; then
+  require_run_child "$scan_rules"
+fi
+if [[ -n "$flow_path" ]]; then
+  require_run_child "$flow_path"
+  require_run_child "$debug_path"
+  [[ "$flow_path" != "$debug_path" && "$flow_path" != "$evidence_path" && "$debug_path" != "$evidence_path" ]] || die 'capture outputs must use distinct paths'
+fi
 if [[ -z "$confdir" ]]; then
   confdir="$cas_root/mitmproxy-conf"
 fi
@@ -207,6 +246,11 @@ export NOSH_HTTP_RUN_ROOT="$run_root_logical"
 export NOSH_HTTP_EVIDENCE_PATH="$evidence_path"
 export NOSH_HTTP_CAS_ROOT="$cas_root"
 export NOSH_HTTP_CAPTURE_MODE="$capture_mode"
+export NOSH_HTTP_CAPTURE_PHASE="$capture_phase"
+export NOSH_HTTP_CAPTURE_PURPOSE="$capture_purpose"
+export NOSH_HTTP_SCAN_RULES="$scan_rules"
+export NOSH_HTTP_FLOW_PATH="$flow_path"
+export NOSH_HTTP_DEBUG_PATH="$debug_path"
 export NOSH_HTTP_MAX_BODY_BYTES="$max_body_bytes"
 export NOSH_HTTP_MAX_CAS_BYTES="$max_cas_bytes"
 export NOSH_HTTP_MAX_CAS_OBJECTS="$max_cas_objects"
@@ -219,6 +263,15 @@ else
   unset NOSH_HTTP_CONTENT_MANIFEST || true
 fi
 
+body_options=()
+if [[ "$capture_purpose" == evidence ]]; then
+  body_options+=(--set "body_size_limit=$max_body_bytes")
+fi
+if [[ -n "$upstream_ca" ]]; then
+  [[ "$upstream_ca" == /* && -f "$upstream_ca" && ! -L "$upstream_ca" ]] || die '--upstream-ca must be an absolute regular public CA file'
+  body_options+=(--set "ssl_verify_upstream_trusted_ca=$upstream_ca")
+fi
+
 exec "$mitmdump_bin" \
   --quiet \
   --listen-host "$listen_host" \
@@ -227,7 +280,7 @@ exec "$mitmdump_bin" \
   --set block_global=false \
   --set connection_strategy=lazy \
   --set rawtcp=false \
-  --set "body_size_limit=$max_body_bytes" \
+  "${body_options[@]}" \
   --set "confdir=$confdir" \
   --set ssl_insecure=false \
   --set termlog_verbosity=warn \

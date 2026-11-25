@@ -859,15 +859,42 @@
             "would-deny"
           ],
           "properties": {
-            "backend-deny": { "type": "integer", "minimum": 0 },
-            "containment-deny": { "type": "integer", "minimum": 0 },
-            "coverage-gap": { "type": "integer", "minimum": 0 },
-            "dns-observation": { "type": "integer", "minimum": 0 },
-            "infrastructure-allow": { "type": "integer", "minimum": 0 },
-            "observed": { "type": "integer", "minimum": 0 },
-            "policy-allow": { "type": "integer", "minimum": 0 },
-            "policy-deny": { "type": "integer", "minimum": 0 },
-            "would-deny": { "type": "integer", "minimum": 0 }
+            "backend-deny": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "containment-deny": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "coverage-gap": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "dns-observation": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "infrastructure-allow": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "observed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "policy-allow": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "policy-deny": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "would-deny": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         },
         "fatalCounters": {
@@ -912,14 +939,30 @@
             "coverageDenied"
           ],
           "properties": {
-            "parseErrors": { "$ref": "#/$defs/nullableDecimalCounter" },
-            "fragments": { "$ref": "#/$defs/nullableDecimalCounter" },
-            "dnsTransactionMisses": { "$ref": "#/$defs/nullableDecimalCounter" },
-            "dnsUnsupported": { "$ref": "#/$defs/nullableDecimalCounter" },
-            "unsupportedProtocol": { "$ref": "#/$defs/nullableDecimalCounter" },
-            "coverageAllowed": { "$ref": "#/$defs/nullableDecimalCounter" },
-            "coverageWouldDeny": { "$ref": "#/$defs/nullableDecimalCounter" },
-            "coverageDenied": { "$ref": "#/$defs/nullableDecimalCounter" }
+            "parseErrors": {
+              "$ref": "#/$defs/nullableDecimalCounter"
+            },
+            "fragments": {
+              "$ref": "#/$defs/nullableDecimalCounter"
+            },
+            "dnsTransactionMisses": {
+              "$ref": "#/$defs/nullableDecimalCounter"
+            },
+            "dnsUnsupported": {
+              "$ref": "#/$defs/nullableDecimalCounter"
+            },
+            "unsupportedProtocol": {
+              "$ref": "#/$defs/nullableDecimalCounter"
+            },
+            "coverageAllowed": {
+              "$ref": "#/$defs/nullableDecimalCounter"
+            },
+            "coverageWouldDeny": {
+              "$ref": "#/$defs/nullableDecimalCounter"
+            },
+            "coverageDenied": {
+              "$ref": "#/$defs/nullableDecimalCounter"
+            }
           }
         },
         "containmentDenied": {
@@ -1021,9 +1064,15 @@
     "ebpfCoverageFinding": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "name", "value"],
+      "required": [
+        "kind",
+        "name",
+        "value"
+      ],
       "properties": {
-        "kind": { "const": "coverage-gap" },
+        "kind": {
+          "const": "coverage-gap"
+        },
         "name": {
           "enum": [
             "parseErrors",
@@ -1036,17 +1085,29 @@
             "coverageDenied"
           ]
         },
-        "value": { "$ref": "#/$defs/nullableDecimalCounter" }
+        "value": {
+          "$ref": "#/$defs/nullableDecimalCounter"
+        }
       }
     },
     "ebpfContainmentFinding": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "name", "value"],
+      "required": [
+        "kind",
+        "name",
+        "value"
+      ],
       "properties": {
-        "kind": { "const": "platform-containment" },
-        "name": { "const": "containmentDenied" },
-        "value": { "$ref": "#/$defs/nullableDecimalCounter" }
+        "kind": {
+          "const": "platform-containment"
+        },
+        "name": {
+          "const": "containmentDenied"
+        },
+        "value": {
+          "$ref": "#/$defs/nullableDecimalCounter"
+        }
       }
     },
     "ebpfUnknownRuleFinding": {
@@ -1102,7 +1163,31 @@
         },
         "workspaceIdentity": {
           "$ref": "#/$defs/nullableWorkspaceIdentity"
+        },
+        "roleBinding": {
+          "$ref": "#/$defs/pairRoleBinding"
+        },
+        "servicePairPolicy": {
+          "$ref": "#/$defs/servicePairPolicy"
+        },
+        "agentMounts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
+      },
+      "dependentRequired": {
+        "roleBinding": [
+          "servicePairPolicy"
+        ],
+        "servicePairPolicy": [
+          "roleBinding"
+        ],
+        "agentMounts": [
+          "roleBinding",
+          "servicePairPolicy"
+        ]
       }
     },
     "executableInventory": {
@@ -1124,24 +1209,56 @@
         "enforcing"
       ],
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "path": { "type": "string", "minLength": 1 },
-        "hash": { "$ref": "#/$defs/hash" },
-        "inventoryDigest": { "$ref": "#/$defs/hash" },
-        "complete": { "type": "boolean" },
+        "schemaVersion": {
+          "const": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "inventoryDigest": {
+          "$ref": "#/$defs/hash"
+        },
+        "complete": {
+          "type": "boolean"
+        },
         "baselineDigest": {
           "oneOf": [
-            { "$ref": "#/$defs/hash" },
-            { "type": "null" }
+            {
+              "$ref": "#/$defs/hash"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
-        "eventCount": { "type": "integer", "minimum": 0 },
-        "expectedCount": { "type": "integer", "minimum": 0 },
-        "unknownCount": { "type": "integer", "minimum": 0 },
-        "unknownAction": { "const": "allow-and-alert" },
-        "argumentsRecorded": { "const": false },
-        "policyUse": { "const": "observation-only" },
-        "enforcing": { "const": false }
+        "eventCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expectedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknownCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknownAction": {
+          "const": "allow-and-alert"
+        },
+        "argumentsRecorded": {
+          "const": false
+        },
+        "policyUse": {
+          "const": "observation-only"
+        },
+        "enforcing": {
+          "const": false
+        }
       }
     },
     "diagnostics": {
@@ -1468,6 +1585,200 @@
             ]
           }
         ]
+      }
+    },
+    "pairRoleBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "pairDigest"
+      ],
+      "properties": {
+        "role": {
+          "enum": [
+            "workload",
+            "service"
+          ]
+        },
+        "pairDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      }
+    },
+    "servicePairPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "boundary",
+        "workload",
+        "workspace",
+        "roles"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "boundary": {
+          "const": "nosh-unix-pair-v1"
+        },
+        "workload": {
+          "enum": [
+            "dev",
+            "run"
+          ]
+        },
+        "workspace": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key",
+            "dev",
+            "ino"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "dev": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "ino": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            }
+          }
+        },
+        "roles": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "workload",
+            "service"
+          ],
+          "properties": {
+            "workload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "imageDigest",
+                "command",
+                "workingDirectory",
+                "resources"
+              ],
+              "properties": {
+                "imageDigest": {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                },
+                "command": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "workingDirectory": {
+                  "type": "string",
+                  "pattern": "^/"
+                },
+                "resources": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "memoryBytes",
+                    "nanoCpus",
+                    "pids",
+                    "tmpBytes"
+                  ],
+                  "properties": {
+                    "memoryBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 4294967296
+                    },
+                    "nanoCpus": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2000000000
+                    },
+                    "pids": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 512
+                    },
+                    "tmpBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 536870912
+                    }
+                  }
+                }
+              }
+            },
+            "service": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "imageDigest",
+                "services",
+                "resources"
+              ],
+              "properties": {
+                "imageDigest": {
+                  "type": "string",
+                  "pattern": "^sha256:[a-f0-9]{64}$"
+                },
+                "services": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "collab",
+                      "notty-mcp"
+                    ]
+                  }
+                },
+                "resources": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "memoryBytes",
+                    "nanoCpus",
+                    "pids",
+                    "tmpBytes"
+                  ],
+                  "properties": {
+                    "memoryBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 4294967296
+                    },
+                    "nanoCpus": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2000000000
+                    },
+                    "pids": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 512
+                    },
+                    "tmpBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 536870912
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
   }

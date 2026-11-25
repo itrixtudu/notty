@@ -477,6 +477,66 @@ function runWorkflow(fixture, args, env = {}) {
   });
 }
 
+function createDiagnosticFixture(t, options = {}) {
+  const fixture = createFixture(t, options);
+  const selectedPath = fixture.env.NOSH_TEST_BUILD_SELECTED;
+  const selected = JSON.parse(fs.readFileSync(selectedPath, 'utf8'));
+  selected.candidate = null;
+  selected.manifest.candidateEligible = false;
+  selected.manifest.candidateIneligibleReasons = [
+    'candidate advancement was explicitly disabled',
+  ];
+  const buildReport = path.join(fixture.buildPortable, 'report.json');
+  const buildReportBytes = Buffer.from(`${JSON.stringify(selected.report)}\n`);
+  selected.portableBundle.files = {
+    'report.json': {
+      hash: `sha256:${crypto.createHash('sha256').update(buildReportBytes).digest('hex')}`,
+      bytes: buildReportBytes.length,
+      mediaType: 'application/json',
+    },
+  };
+  fs.writeFileSync(buildReport, buildReportBytes);
+  fs.writeFileSync(selectedPath, `${JSON.stringify(selected)}\n`);
+  const buildResult = JSON.parse(fs.readFileSync(fixture.buildResult, 'utf8'));
+  buildResult.candidate = null;
+  buildResult.manifest = selected.manifest;
+  fs.writeFileSync(fixture.buildResult, `${JSON.stringify(buildResult)}\n`);
+
+  const flowPath = path.join(fixture.runtimeAuthority, 'flows.mitm');
+  const metadataPath = path.join(fixture.runtimeAuthority, 'debug.ndjson');
+  const duration = options.runtimeDuration ?? 3;
+  fs.writeFileSync(fixture.runtimeLearn, `${JSON.stringify({
+    apiVersion: 'notty.dev/v1alpha1',
+    kind: 'NoshEgressCaptureResult',
+    runId: fixture.runtimeRevision,
+    imageDigest: fixture.buildConfigDigest,
+    durationSeconds: duration,
+    requestedDurationSeconds: duration,
+    observedDurationMilliseconds: duration * 1000 + 25,
+    observationComplete: true,
+    policyEligible: false,
+    evidenceManifest: fixture.evidenceManifest,
+    httpCapture: {
+      runId: fixture.runtimeRevision,
+      provider: 'mitmproxy',
+      phase: 'run',
+      status: 'complete',
+      flowPath,
+      metadataPath,
+      policyEligible: false,
+      gaps: ['proxy-origin L4 observations are unavailable'],
+    },
+  })}\n`);
+  // Diagnostic profiling has no policy candidate or authoritative candidate receipt.
+  for (const file of [
+    fixture.buildProfile,
+    fixture.runtimeProfile,
+    fixture.authoritativePolicy,
+    fixture.runtimeStatus,
+  ]) fs.rmSync(file);
+  return { ...fixture, buildReport, buildReportBytes, flowPath, metadataPath };
+}
+
 function output(result) {
   return `${result.stdout || ''}${result.stderr || ''}`;
 }
@@ -521,7 +581,7 @@ test('workflow re-execs a private control snapshot before candidate execution', 
   const source = fs.readFileSync(workflowPath, 'utf8');
   assert.match(source, /nosh-profile-run-control\.XXXXXX/);
   assert.match(source, /NOSH_PROFILE_RUN_ORIGINAL_SCRIPT_DIR/);
-  assert.match(source, /install -m 0500/);
+  assert.match(source, /chmod 0500/);
 });
 
 test('dry run uses the default 180 second runtime profile without sudo', (t) => {
@@ -557,6 +617,145 @@ test('dry run uses the default 180 second runtime profile without sudo', (t) => 
   );
   assert.ok(recorded.every((line) => !line.startsWith('sudo\t')));
   assert.deepEqual(dockerEvents(fixture), []);
+});
+
+test('diagnostic dry run forwards HTTP capture to both phases without elevation', (t) => {
+  const fixture = createFixture(t);
+  const result = runWorkflow(fixture, [
+    '--dry-run', '--http-capture=mitmproxy', '--duration', '3',
+  ]);
+
+  assert.equal(result.status, 0, output(result));
+  assert.deepEqual(events(fixture), [
+    'build\tprofile\t--cache-mode\tcompare\t--http-capture\tmitmproxy\t--dry-run',
+    [
+      'nosh', 'net', 'learn', '--duration', '3', '--http-capture', 'mitmproxy',
+      '--image', 'nosh', '--workdir', fixture.workspace, '--no-collab',
+      '--start-app', '--json', '--dry-run',
+    ].join('\t'),
+  ]);
+  assert.deepEqual(dockerEvents(fixture), []);
+});
+
+test('diagnostic profiling uses the portable report and succeeds without policy candidates', (t) => {
+  for (const captureStatus of ['complete', 'partial']) {
+    const fixture = createDiagnosticFixture(t);
+    const receipt = JSON.parse(fs.readFileSync(fixture.runtimeLearn, 'utf8'));
+    receipt.httpCapture.status = captureStatus;
+    fs.writeFileSync(fixture.runtimeLearn, `${JSON.stringify(receipt)}\n`);
+
+    const result = runWorkflow(fixture, [
+      '--http-capture', 'mitmproxy', '--duration', '3',
+      '--image', 'example/notty:mutable',
+    ]);
+
+    assert.equal(result.status, 0, `${captureStatus}: ${output(result)}`);
+    assert.deepEqual(events(fixture), [
+      [
+        'build', 'profile', '--cache-mode', 'compare', '--http-capture',
+        'mitmproxy', '--private-json',
+      ].join('\t'),
+      ['nosh', 'build', 'status', '--run', fixture.buildRunId, appRoot].join('\t'),
+      [
+        'nosh', 'build', 'status', '--run', fixture.buildRunId, '--json', appRoot,
+      ].join('\t'),
+      [
+        'sudo', '--', fixture.privilegedGuard, 'net', 'learn', '--duration', '3',
+        '--http-capture', 'mitmproxy', '--image', fixture.buildConfigDigest,
+        '--name', fixture.runtimeGuardName, '--workdir', fixture.workspace,
+        '--no-collab', '--start-app', '--json',
+      ].join('\t'),
+      [
+        'nosh', 'net', 'learn', '--duration', '3', '--http-capture', 'mitmproxy',
+        '--image', fixture.buildConfigDigest, '--name', fixture.runtimeGuardName,
+        '--workdir', fixture.workspace, '--no-collab', '--start-app', '--json',
+      ].join('\t'),
+    ]);
+    assert.equal(dockerEvents(fixture).length, 3);
+    assert.ok(result.stdout.includes(`Build profile file: ${fixture.buildReport}`));
+    assert.ok(result.stdout.includes(`Private HTTPS flows: ${fixture.flowPath}`));
+    assert.ok(result.stdout.includes(`Evidence manifest: ${fixture.evidenceManifest}`));
+    assert.ok(result.stdout.includes(`Portable build evidence preserved: ${fixture.buildPortable}`));
+    assert.ok(result.stdout.includes(`capture open ${fixture.runtimeRevision}`));
+    assert.match(result.stdout, /diagnostic-only; no runtime policy candidate was created/);
+    assert.doesNotMatch(result.stdout, / net (?:audit|enforce) /);
+    assert.doesNotMatch(result.stdout, /displayed runtime artifact/);
+  }
+});
+
+test('diagnostic build still requires exact image identity and a descriptor-bound report', (t) => {
+  const cases = [
+    ['invalid config digest', (selected) => {
+      selected.manifest.build.configDigest = 'sha256:not-an-image-id';
+    }],
+    ['report image mismatch', (selected) => {
+      selected.report.build.outputImageDigest = `sha256:${'1'.repeat(64)}`;
+    }],
+    ['missing diagnostic exclusion', (selected) => {
+      selected.manifest.candidateIneligibleReasons = [];
+    }],
+    ['wrong report descriptor', (selected) => {
+      selected.portableBundle.files['candidate.json'] = selected.portableBundle.files['report.json'];
+      delete selected.portableBundle.files['report.json'];
+    }],
+    ['report content drift', (_selected, fixture) => {
+      const changed = Buffer.from(fixture.buildReportBytes);
+      changed[0] ^= 1;
+      fs.writeFileSync(fixture.buildReport, changed);
+    }],
+  ];
+  for (const [label, mutate] of cases) {
+    const fixture = createDiagnosticFixture(t);
+    const selectedPath = fixture.env.NOSH_TEST_BUILD_SELECTED;
+    const selected = JSON.parse(fs.readFileSync(selectedPath, 'utf8'));
+    mutate(selected, fixture);
+    fs.writeFileSync(selectedPath, `${JSON.stringify(selected)}\n`);
+
+    const result = runWorkflow(fixture, ['--http-capture', 'mitmproxy', '--duration', '3']);
+    assert.notEqual(result.status, 0, label);
+    assert.match(result.stderr, /could not bind runtime profiling to the exact build image/);
+    assert.ok(events(fixture).every((line) => !line.startsWith('sudo\t')), label);
+    assert.ok(events(fixture).every((line) => !line.startsWith('nosh\tnet\t')), label);
+  }
+});
+
+test('failed diagnostic build never starts runtime capture', (t) => {
+  const fixture = createDiagnosticFixture(t, { buildExit: 37, buildEligible: false });
+  const result = runWorkflow(fixture, ['--http-capture', 'mitmproxy', '--duration', '3']);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout, /portable build report from fixture/);
+  assert.match(result.stderr, /build profile is incomplete or the build failed; runtime profiling was not started/);
+  assert.ok(events(fixture).every((line) => !line.startsWith('sudo\t')));
+  assert.ok(events(fixture).every((line) => !line.startsWith('nosh\tnet\t')));
+});
+
+test('diagnostic runtime receipt must bind the image and completed observation duration', (t) => {
+  const cases = [
+    ['different image', (receipt) => {
+      receipt.imageDigest = `sha256:${'1'.repeat(64)}`;
+    }],
+    ['different requested duration', (receipt) => { receipt.durationSeconds = 4; }],
+    ['short observation', (receipt) => { receipt.observedDurationMilliseconds = 2999; }],
+    ['malformed observed duration', (receipt) => { receipt.observedDurationMilliseconds = '3025'; }],
+    ['unfinished observation', (receipt) => { receipt.observationComplete = false; }],
+    ['failed collector', (receipt) => { receipt.httpCapture.status = 'failed'; }],
+    ['policy eligibility', (receipt) => { receipt.policyEligible = true; }],
+  ];
+  for (const [label, mutate] of cases) {
+    const fixture = createDiagnosticFixture(t);
+    const receipt = JSON.parse(fs.readFileSync(fixture.runtimeLearn, 'utf8'));
+    mutate(receipt);
+    fs.writeFileSync(fixture.runtimeLearn, `${JSON.stringify(receipt)}\n`);
+
+    const result = runWorkflow(fixture, ['--http-capture', 'mitmproxy', '--duration', '3']);
+    assert.notEqual(result.status, 0, label);
+    assert.match(result.stderr, /diagnostic capture does not bind the successful runtime observation/);
+    assert.match(result.stderr, /could not validate diagnostic runtime capture/);
+    assert.ok(events(fixture).some((line) => line.startsWith('nosh\tnet\tlearn\t')), label);
+    assert.ok(events(fixture).every((line) => !line.startsWith('nosh\tnet\tstatus\t')), label);
+    assert.doesNotMatch(result.stdout, /capture open /);
+  }
 });
 
 test('runtime profiling has no legacy gateway-image prerequisite', (t) => {
@@ -1077,6 +1276,8 @@ test('invalid workflow and reserved build options fail before delegation', (t) =
     [['--duration=86401'], /--duration must be an integer from 1 to 86400/],
     [['--duration', '1', '--duration=2'], /--duration may be specified only once/],
     [['--cache-mode', 'sometimes'], /--cache-mode must be compare, cold, or warm/],
+    [['--http-capture', 'invalid-provider'], /--http-capture must be none, mitmproxy, or burp/],
+    [['--http-capture', 'none', '--http-capture=mitmproxy'], /--http-capture may be specified only once/],
     [['--workdir', path.join(fixture.root, 'missing workdir')], /runtime workdir is not a directory/],
     [['--unknown'], /unknown option: --unknown/],
     [['--', '--push'], /--push is controlled by the combined profiling workflow/],
@@ -1085,6 +1286,7 @@ test('invalid workflow and reserved build options fail before delegation', (t) =
     [['--', '--load'], /--load is controlled/],
     [['--', '--private-json'], /--private-json is controlled/],
     [['--', '--cache-mode=warm'], /--cache-mode=warm is controlled/],
+    [['--', '--http-capture=mitmproxy'], /--http-capture=mitmproxy is controlled/],
   ];
 
   for (const [args, expected] of cases) {

@@ -43,7 +43,7 @@ const nextConfig = {
     ...configuredAllowedDevOrigins,
   ])],
   async headers() {
-    return ['/policy-review', '/tool-review', '/setup'].map(source => ({
+    return ['/policy-review', '/tool-review'].map(source => ({
       source,
       headers: POLICY_REVIEW_RESPONSE_HEADERS,
     }));

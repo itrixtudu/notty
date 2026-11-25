@@ -26,7 +26,7 @@ class LaunchMenuTests(unittest.TestCase):
             path.mkdir(parents=True)
         shutil.copy(REPO / 'scripts/nosh.sh', self.checkout / 'scripts/nosh.sh')
         shutil.copy(REPO / 'scripts/nosh-launch-policy.py', self.checkout / 'scripts')
-        self.write(self.checkout / 'scripts/nosh-init.sh', '#!/bin/bash\nprintf "PROFILE %s\\n" "$@"\n')
+        self.write(self.checkout / 'scripts/nosh-net-review.sh', '#!/bin/bash\nprintf "PROFILE %s\\n" "$@"\n')
         key = hashlib.sha256(str(self.work).encode()).hexdigest()
         directory = self.home / '.nosh/net-profiles' / ('workspace-' + key + '-dev')
         directory.mkdir(parents=True)
@@ -39,7 +39,7 @@ class LaunchMenuTests(unittest.TestCase):
             'integrity': {'ok': True}, 'activation': {'learnRevision': 'applied-run',
                 'leafBundleDigest': 'sha256:' + 'a' * 64, 'imageDigest': 'sha256:' + 'b' * 64}}))
         self.write(self.root / 'bin/guard', '#!/bin/bash\n'
-            'if [[ "$2" == status ]]; then cat "$TEST_STATUS"; else printf "ENFORCE %s\\n" "$@"; exit 17; fi\n')
+            'if [[ "$2" == status ]]; then cat "$TEST_STATUS"; elif [[ "$2" == learn ]]; then printf "PROFILE %s\\n" "$@"; else printf "ENFORCE %s\\n" "$@"; exit 17; fi\n')
         self.write(self.root / 'bin/sudo', '#!/bin/bash\n[[ "$1" != -- ]] || shift\nexec "$@"\n')
         self.write(self.root / 'bin/docker', '#!/bin/bash\necho LEGACY_DOCKER\nexit 41\n')
         self.env = {**os.environ, 'HOME': str(self.home),
@@ -129,7 +129,7 @@ class LaunchMenuTests(unittest.TestCase):
             self.assertNotIn('ENFORCE ', output)
             self.assertNotIn('LEGACY_DOCKER', output)
 
-    def test_profile_delegates_to_wizard(self):
+    def test_profile_delegates_to_network_workflow(self):
         code, output = self.run_menu('3', ['--image', 'custom:image'])
         self.assertEqual(code, 0, output)
         self.assertIn('PROFILE learn', output)
@@ -143,7 +143,7 @@ class LaunchMenuTests(unittest.TestCase):
         self.status.write_text(json.dumps(value))
         code, output = self.run_menu('1')
         self.assertNotEqual(code, 0, output)
-        self.assertIn('resume nosh init', output)
+        self.assertIn('resume nosh setup', output)
         self.assertNotIn('ENFORCE ', output)
         self.assertNotIn('LEGACY_DOCKER', output)
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -105,6 +106,35 @@ class HistoryTests(unittest.TestCase):
 
     def scan(self):
         return audit.scan_history(self.home)
+
+    def test_progress_counts_current_and_archived_files_including_errors(self):
+        self.write('sessions/a.jsonl', [meta(), call('pwd')])
+        self.write('archived_sessions/b.jsonl', []).write_text('{broken\n')
+        updates = []
+        stats, errors, _, _ = audit.scan_history(self.home, progress=lambda *args: updates.append(args))
+        self.assertEqual(updates, [(1, 2, Path('sessions/a.jsonl')),
+                                   (2, 2, Path('archived_sessions/b.jsonl')), (2, 2, None)])
+        self.assertEqual(stats['source_files'], 2)
+        self.assertEqual(errors['malformed-records'], 1)
+
+    def test_progress_empty_scan_and_terminal_safe_filename(self):
+        updates = []
+        audit.scan_history(self.home, progress=lambda *args: updates.append(args))
+        self.assertEqual(updates, [(0, 0, None)])
+        path = Path('sessions/private\x1b[31m\nname.jsonl')
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output), mock.patch.object(output, 'isatty', return_value=True):
+            audit.history_progress(1, 2, path)
+            audit.history_progress(2, 2, None)
+        self.assertIn('Scanning 1/2:', output.getvalue())
+        self.assertIn('private\\u001b[31m\\nname.jsonl', output.getvalue())
+        self.assertNotIn('\x1b[31m', output.getvalue())
+        self.assertIn('Session files inspected: 2/2', output.getvalue())
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            audit.history_progress(1, 2, path)
+        self.assertNotIn('private', output.getvalue())
+        self.assertNotIn('\x1b', output.getvalue())
 
     def test_original_evidence_deduplicates_inputs_without_executing_or_collecting_outputs(self):
         marker = self.root / 'never-execute'
@@ -502,221 +532,43 @@ class ToolReviewLauncherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.launcher.snapshot_digest(self.root)
 
-    def test_launcher_uses_private_mounts_loopback_and_local_pinned_image(self):
-        image = 'sha256:' + 'a' * 64
-        calls = []
-        def docker(*args):
-            calls.append(args)
-            if args[:2] == ('image', 'inspect'):
-                return image + '|2'
-            if args[0] == 'port':
-                return '127.0.0.1:43123'
-            if args[0] == 'inspect':
-                return 'healthy'
-            return 'container-id'
-        with mock.patch.object(self.launcher.shutil, 'which', return_value='/usr/bin/docker'), \
-                mock.patch.object(self.launcher, 'configured_image', return_value=image), \
-                mock.patch.object(self.launcher, 'docker', side_effect=docker), \
-                contextlib.redirect_stdout(io.StringIO()):
+    def test_launcher_registers_frozen_audit_in_setup_without_building(self):
+        sys.path.insert(0, str(ROOT / 'lib'))
+        from nosh.setup import web_reviews
+        registry = self.root / 'web' / 'reviews'
+        registry.mkdir(mode=0o700, parents=True)
+        environment = {'NOSH_SETUP_SESSION_DIR': str(registry), 'NOSH_SETUP_ORIGIN': 'http://127.0.0.1:43210'}
+        before = self.launcher.snapshot_digest(self.root)
+        with mock.patch.dict(os.environ, environment), mock.patch.object(web_reviews, 'open_review') as opened:
             self.assertEqual(self.launcher.launch(self.root, False), 0)
-        run = next(args for args in calls if args[0] == 'run')
-        self.assertIn('127.0.0.1::3000', run)
-        self.assertEqual(run[run.index('--pull') + 1], 'never')
-        self.assertEqual(run[-1], image)
-        self.assertFalse(any('docker.sock' in arg or '.codex' in arg for arg in run))
-        self.assertEqual(len([arg for arg in run if 'dst=/audit/' in arg and arg.endswith(',readonly')]), 5)
-        session = json.loads(next((self.root / 'review').glob('runtime-*/session.json')).read_text())
-        self.assertEqual(session['origin'], 'http://127.0.0.1:43123')
-        self.assertEqual(session['snapshotDigest'], self.launcher.snapshot_digest(self.root))
-        (self.root / 'allow.json').write_text('{"changed": true}')
-        with mock.patch.object(self.launcher.shutil, 'which', return_value='/usr/bin/docker'), \
-                mock.patch.object(self.launcher, 'configured_image', return_value=image), \
-                mock.patch.object(self.launcher, 'docker', side_effect=docker):
-            with self.assertRaisesRegex(ValueError, 'Audit changed'):
-                self.launcher.launch(self.root, False)
+            item = opened.call_args.args[0]
+            self.assertEqual(item['kind'], 'tools')
+            self.assertEqual(web_reviews.resolve_review(item['id']), self.root)
+        self.assertEqual(self.launcher.snapshot_digest(self.root), before)
+        self.assertTrue((self.root / 'review/snapshot.json').exists())
 
-    def test_failed_launch_cleans_container_and_token(self):
-        image = 'sha256:' + 'a' * 64
-        calls = []
-        def docker(*args):
-            calls.append(args)
-            if args[:2] == ('image', 'inspect'):
-                return image + '|2'
-            if args[0] == 'port':
-                return '0.0.0.0:43123'
-            return ''
-        with mock.patch.object(self.launcher.shutil, 'which', return_value='/usr/bin/docker'), \
-                mock.patch.object(self.launcher, 'configured_image', return_value=image), \
-                mock.patch.object(self.launcher, 'docker', side_effect=docker):
-            with self.assertRaisesRegex(ValueError, 'loopback'):
-                self.launcher.launch(self.root, False)
-        self.assertTrue(any(args[0] == 'rm' for args in calls))
-        self.assertFalse(list((self.root / 'review').glob('runtime-*')))
-
-    def test_missing_docker_and_old_image_leave_reports_untouched(self):
-        before = {p.name: p.read_bytes() for p in self.root.iterdir()}
-        with mock.patch.object(self.launcher.shutil, 'which', return_value=None):
+    def test_missing_setup_leaves_audit_untouched(self):
+        sys.path.insert(0, str(ROOT / 'lib'))
+        from nosh.setup import web_reviews
+        before = self.launcher.snapshot_digest(self.root)
+        with mock.patch.object(web_reviews, 'ensure_connection', side_effect=ValueError('Docker is required')):
             with self.assertRaisesRegex(ValueError, 'Docker is required'):
                 self.launcher.launch(self.root, False)
-        with mock.patch.object(self.launcher.shutil, 'which', return_value='/usr/bin/docker'), \
-                mock.patch.dict(os.environ, {'NOSH_POLICY_REVIEW_UI_IMAGE': self.image}), \
-                mock.patch.object(self.launcher, 'configured_image', return_value='sha256:' + 'a' * 64), \
-                mock.patch.object(self.launcher, 'docker', return_value='old-image|<no value>'):
-            with self.assertRaisesRegex(ValueError, 'rebuild'):
-                self.launcher.launch(self.root, False)
-        self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
-
-    def test_managed_image_is_resolved_and_remembered_without_a_build(self):
-        with mock.patch.object(self.launcher, 'docker', return_value=self.image + '|2') as docker, \
-                mock.patch.object(self.launcher, 'build_image') as build, \
-                mock.patch('builtins.input') as prompt, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(self.launcher.prepare_image(), self.image)
-        self.assertEqual(docker.call_args.args[-1], self.launcher.MANAGED_IMAGE)
-        self.assertEqual(self.launcher.configured_image(), self.image)
-        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
-        build.assert_not_called()
-        prompt.assert_not_called()
-
-    def test_other_launchers_still_require_configured_image_unless_opted_in(self):
-        with self.assertRaisesRegex(ValueError, 'Set NOSH_POLICY_REVIEW_UI_IMAGE'):
-            self.launcher.configured_image()
-        self.assertEqual(self.launcher.configured_image(allow_missing=True), '')
-
-    def test_explicit_pin_is_used_without_rewriting_configuration(self):
-        with mock.patch.dict(os.environ, {'NOSH_POLICY_REVIEW_UI_IMAGE': self.image}), \
-                mock.patch.object(self.launcher, 'docker', return_value=self.image + '|2') as docker, \
-                mock.patch.object(self.launcher, 'build_image') as build:
-            self.assertEqual(self.launcher.prepare_image(allow_build=True), self.image)
-        self.assertEqual(docker.call_args.args[-1], self.image)
-        self.assertFalse(self.config.exists())
-        build.assert_not_called()
-
-    def test_invalid_explicit_image_is_never_replaced_automatically(self):
-        for image in ['mutable:tag', self.image]:
-            with self.subTest(image=image), mock.patch.dict(os.environ, {'NOSH_POLICY_REVIEW_UI_IMAGE': image}), \
-                    mock.patch.object(self.launcher, 'docker', return_value='old-image|<no value>'), \
-                    mock.patch.object(self.launcher, 'build_image') as build:
-                with self.assertRaisesRegex(ValueError, 'exact.*image ID'):
-                    self.launcher.prepare_image(allow_build=True)
-                build.assert_not_called()
-                self.assertFalse(self.config.exists())
-
-    def test_interactive_setup_builds_and_remembers_missing_or_outdated_ui(self):
-        for previous in ['', 'sha256:' + 'b' * 64]:
-            with self.subTest(previous=previous):
-                self.config.parent.mkdir(mode=0o700, exist_ok=True)
-                original = f'# retain tooling\nSCHEMA_VERSION=1\nNOSH_POLICY_TOOLING_IMAGE={self.image}\nNOSH_POLICY_REVIEW_UI_IMAGE={previous}\n'
-                self.config.write_text(original)
-                self.config.chmod(0o600)
-                with mock.patch.object(self.launcher, 'docker', return_value='old-image|<no value>') as docker, \
-                        mock.patch.object(self.launcher, 'build_image', return_value=self.image) as build, \
-                        contextlib.redirect_stdout(io.StringIO()), \
-                        mock.patch.object(self.launcher.sys.stdin, 'isatty', return_value=True), \
-                        mock.patch.object(self.launcher.sys.stdout, 'isatty', return_value=True), \
-                        mock.patch('builtins.input', return_value='') as prompt:
-                    self.assertEqual(self.launcher.prepare_image(), self.image)
-                build.assert_called_once_with()
-                prompt.assert_called_once()
-                self.assertEqual(docker.call_args_list[0].args[-1], previous or self.launcher.MANAGED_IMAGE)
-                self.assertEqual(self.config.read_text(), original.replace(f'NOSH_POLICY_REVIEW_UI_IMAGE={previous}\n',
-                                                                         f'NOSH_POLICY_REVIEW_UI_IMAGE={self.image}\n'))
-
-    def test_declined_and_noninteractive_setup_leave_audit_untouched(self):
-        before = {p.name: p.read_bytes() for p in self.root.iterdir()}
-        for interactive, message in [(True, 'setup skipped'), (False, '--build-ui')]:
-            with self.subTest(interactive=interactive), \
-                    mock.patch.object(self.launcher.shutil, 'which', return_value='/usr/bin/docker'), \
-                    mock.patch.object(self.launcher, 'docker', return_value='old-image|<no value>'), \
-                    mock.patch.object(self.launcher, 'build_image') as build, \
-                    contextlib.redirect_stdout(io.StringIO()), \
-                    mock.patch.object(self.launcher.sys.stdin, 'isatty', return_value=interactive), \
-                    mock.patch.object(self.launcher.sys.stdout, 'isatty', return_value=interactive), \
-                    mock.patch('builtins.input', return_value='n') as prompt:
-                with self.assertRaisesRegex(ValueError, message):
-                    self.launcher.launch(self.root, False)
-                build.assert_not_called()
-                self.assertEqual(prompt.call_count, int(interactive))
-            self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
-
-    def test_daemon_failure_does_not_offer_a_build(self):
-        with mock.patch.object(self.launcher, 'docker', side_effect=ValueError('Docker unavailable')), \
-                mock.patch.object(self.launcher, 'build_image') as build, mock.patch('builtins.input') as prompt:
-            with self.assertRaisesRegex(ValueError, 'Docker unavailable'):
-                self.launcher.prepare_image(allow_build=True)
-        build.assert_not_called()
-        prompt.assert_not_called()
-        self.assertFalse(self.config.exists())
-
-    def test_build_option_continues_to_launch_same_saved_audit(self):
-        before = self.launcher.snapshot_digest(self.root)
-        def docker(*args):
-            if args[:2] == ('image', 'inspect'):
-                raise ValueError('missing image')
-            if args[0] == 'port':
-                return '127.0.0.1:43123'
-            return 'healthy'
-        with mock.patch.object(self.launcher.shutil, 'which', return_value='/usr/bin/docker'), \
-                mock.patch.object(self.launcher, 'docker', side_effect=docker) as calls, \
-                mock.patch.object(self.launcher, 'build_image', return_value=self.image) as build, \
-                mock.patch('builtins.input') as prompt, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(self.launcher.launch(self.root, False, build_ui=True), 0)
-        build.assert_called_once_with()
-        prompt.assert_not_called()
-        run = next(call.args for call in calls.call_args_list if call.args[0] == 'run')
-        self.assertEqual(run[-1], self.image)
-        self.assertEqual(self.launcher.snapshot_digest(self.root), before)
-        self.assertEqual(self.launcher.configured_image(), self.image)
-
-    def test_failed_build_preserves_selection_and_audit(self):
-        previous = 'sha256:' + 'b' * 64
-        self.config.parent.mkdir(mode=0o700)
-        self.config.write_text(f'SCHEMA_VERSION=1\nNOSH_POLICY_REVIEW_UI_IMAGE={previous}\n')
-        self.config.chmod(0o600)
-        before = self.launcher.snapshot_digest(self.root)
-        with mock.patch.object(self.launcher.shutil, 'which', return_value='/usr/bin/docker'), \
-                mock.patch.object(self.launcher, 'docker', return_value='old-image|<no value>'), \
-                mock.patch.object(self.launcher.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
-                contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(ValueError, 'build failed'):
-                self.launcher.launch(self.root, False, build_ui=True)
-        self.assertEqual(self.launcher.configured_image(), previous)
         self.assertEqual(self.launcher.snapshot_digest(self.root), before)
         self.assertFalse((self.root / 'review').exists())
 
-    def test_build_uses_iidfile_and_checks_abi_before_remembering_image(self):
-        for identity, inspected, succeeds in [(self.image, self.image + '|2', True),
-                                              ('mutable:tag', self.image + '|2', False),
-                                              (self.image, self.image + '|<no value>', False),
-                                              (self.image, 'sha256:' + 'b' * 64 + '|2', False)]:
-            with self.subTest(identity=identity, inspected=inspected):
-                def run(args, **kwargs):
-                    self.assertEqual(args[:3], ['docker', 'build', '--pull=false'])
-                    self.assertEqual(args[-1], str(ROOT / 'policy-review'))
-                    self.assertEqual(kwargs['env']['DOCKER_BUILDKIT'], '1')
-                    Path(args[args.index('--iidfile') + 1]).write_text(identity + '\n')
-                    return subprocess.CompletedProcess(args, 0)
-                with mock.patch.object(self.launcher.subprocess, 'run', side_effect=run), \
-                        mock.patch.object(self.launcher, 'docker', return_value=inspected) as docker:
-                    if succeeds:
-                        self.assertEqual(self.launcher.build_image(), self.image)
-                        self.assertEqual(docker.call_args.args[-1], self.image)
-                    else:
-                        with self.assertRaises(ValueError):
-                            self.launcher.build_image()
-                self.assertFalse(self.config.exists())
-
-    def test_tools_review_forwards_build_and_browser_options(self):
+    def test_tools_review_forwards_browser_option(self):
         binary = self.root / 'bin'
         binary.mkdir()
         python = binary / 'python3'
         python.write_text('#!/bin/bash\nprintf "%s\\0" "$@"\n')
         python.chmod(0o700)
         result = subprocess.run(['bash', str(ROOT / 'scripts/nosh-tools.sh'), 'review', '--review', str(self.root),
-                                 '--build-ui', '--no-browser'], capture_output=True,
+                                 '--no-browser'], capture_output=True,
                                 env={**os.environ, 'PATH': str(binary) + os.pathsep + os.environ['PATH']})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.decode().split('\0')[:-1],
-                         ['-B', str(ROOT / 'scripts/review-codex-tools.py'), str(self.root), '--build-ui', '--no-browser'])
+                         ['-B', str(ROOT / 'scripts/review-codex-tools.py'), str(self.root), '--no-browser'])
 
 
 if __name__ == '__main__':

@@ -27,7 +27,7 @@ function runNosh(fixture, args = [], options = {}) {
     noshPath,
     ...(options.command || ['start']),
     ...(options.dryRun === false ? [] : ['--dry-run']),
-    '--no-start-app',
+    ...(options.command?.[0] === 'auth' ? [] : ['--no-start-app']),
     '--workdir', fixture.workspace,
     ...args,
   ], {
@@ -139,10 +139,9 @@ test('Nosh dry-run endpoint summaries redact Basic and spawn secrets', (t) => {
 
   assert.equal(result.status, 0, result.output);
   assert.doesNotMatch(result.output, /dry-run-(?:spawn|basic)-canary/);
-  assert.match(result.output, /basic auth password: <redacted in dry run>/);
-  assert.match(result.output, /spawn otp: <redacted in dry run>/);
-  assert.doesNotMatch(result.dockerRun, /NOTTY_BASIC_AUTH_PASSWORD=/);
-  assert.match(result.dockerRun, /NOTTY_BASIC_AUTH_VERIFIER=/);
+  assert.match(result.output, /selected services: notty-mcp;/);
+  assert.equal(result.dockerRun, '');
+  assert.doesNotMatch(result.output, /NOTTY_BASIC_AUTH_(?:PASSWORD|VERIFIER)=/);
   assert.doesNotMatch(result.output, /scrypt-v1:[a-f0-9]/);
 });
 
@@ -215,17 +214,20 @@ test('Nosh mounts isolated per-workspace auth state and auth reset dry-run is no
 
   const reset = runNosh(fixture, [], { command: ['auth', 'reset'] });
   assert.equal(reset.status, 0, reset.output);
-  assert.match(reset.dockerRun, /node \/app\/scripts\/auth-state-cli\.mjs reset$/);
+  assert.deepEqual(JSON.parse(reset.stdout), { dryRun: true, operation: 'reset',
+    workspace: fixture.workspace, name: null, requiresVerifiedRuntimePair: true, credentialsIssued: false });
+  assert.equal(reset.dockerRun, '');
   assert.equal(fs.existsSync(fixture.stateHome), false);
 
   const mint = runNosh(fixture, [], { command: ['auth', 'otp'] });
   assert.equal(mint.status, 0, mint.output);
-  assert.match(mint.dockerRun, /node \/app\/scripts\/auth-state-cli\.mjs otp$/);
-  assert.match(mint.dockerRun, /NOTTY_MCP_SPAWN_OTP_ENABLED=true/);
+  assert.equal(JSON.parse(mint.stdout).operation, 'otp');
+  assert.equal(JSON.parse(mint.stdout).credentialsIssued, false);
+  assert.equal(mint.dockerRun, '');
   assert.equal(fs.existsSync(fixture.stateHome), false);
 });
 
-test('auth state setup creates only owner-accessible host directories', (t) => {
+test('auth reset requires a verified pair and cannot create replacement host auth state', (t) => {
   const fixture = createFixture(t);
   const fakeBin = path.join(fixture.root, 'bin');
   fs.mkdirSync(fakeBin, { mode: 0o700 });
@@ -240,20 +242,9 @@ test('auth state setup creates only owner-accessible host directories', (t) => {
     dryRun: false,
     path: `${fakeBin}:${process.env.PATH}`,
   });
-  assert.equal(result.status, 0, result.output);
-
-  const workspaceId = crypto.createHash('sha256')
-    .update(fs.realpathSync(fixture.workspace))
-    .digest('hex')
-    .slice(0, 32);
-  for (const directory of [
-    fixture.stateHome,
-    path.join(fixture.stateHome, 'notty'),
-    path.join(fixture.stateHome, 'notty', 'auth'),
-    path.join(fixture.stateHome, 'notty', 'auth', workspaceId),
-  ]) {
-    assert.equal(fs.statSync(directory).mode & 0o777, 0o700, directory);
-  }
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /No ordinary pair is registered/);
+  assert.equal(fs.existsSync(fixture.stateHome), false);
 });
 
 test('auth state setup rejects symlinks in ancestor components', (t) => {

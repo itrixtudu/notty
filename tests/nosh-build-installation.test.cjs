@@ -18,15 +18,15 @@ test('build collector configuration matches the daemon mode and install contract
   assert.deepEqual(byName.get('nosh-l4').requiredModes, expectedModes);
   assert.equal(
     byName.get('nosh-build').health.command,
-    '/usr/local/libexec/nosh-build/nosh-build-loader',
+    '/opt/notty/libexec/nosh-build/nosh-build-loader',
   );
   assert.equal(
     byName.get('nosh-l4').health.command,
-    '/usr/local/libexec/nosh-guard/nosh-l4-loader',
+    '/opt/notty/libexec/nosh-guard/nosh-l4-loader',
   );
   assert.equal(
     byName.get('nosh-url').health.command,
-    '/usr/local/libexec/nosh-build/nosh-url-loader',
+    '/opt/notty/libexec/nosh-build/nosh-url-loader',
   );
   assert.deepEqual(byName.get('nosh-url').requiredModes, []);
   assert.deepEqual(byName.get('nosh-url').modes, []);
@@ -105,7 +105,7 @@ test('host installation documentation uses the supported bundle and adapter path
   for (const source of [detailed, guard]) {
     assert.match(source, /build-nosh-guard-host-bundle\.sh/);
     assert.match(source, /install\.sh install/);
-    assert.match(source, /setup-nosh\.sh/);
+    assert.match(source, /install-nosh-launchers\.sh/);
     assert.match(source, /--prefix/);
     assert.match(source, /nosh-guard-host-verify/);
     assert.match(source, /install\.sh uninstall/);
@@ -115,11 +115,11 @@ test('host installation documentation uses the supported bundle and adapter path
 });
 
 test('release package audit requires the build profiling host assets', () => {
-  const audit = read('scripts/release-audit-container.sh');
+  const audit = read('scripts/release/release-audit-container.sh');
   for (const required of [
     'scripts/build-nosh.sh',
-    'Dockerfile.guard',
-    'Dockerfile.nosh-guard-host-bundle',
+    'docker/Dockerfile.guard',
+    'docker/Dockerfile.nosh-guard-host-bundle',
     'bpf/nosh_build/Makefile',
     'bpf/nosh_build/nosh_build.bpf.c',
     'bpf/nosh_build/tests/nosh-build-static.test.cjs',
@@ -141,6 +141,8 @@ test('release package audit requires the build profiling host assets', () => {
     'docs/nosh-gateway.md',
     'docs/nosh-http-capture-contract.md',
     'lib/guard/review/gateway-host.js',
+    'lib/guard/review/network-choice.js',
+    'policy-review/modules/policy-review/networkChoice.js',
     'lib/guard/review/cli.js',
     'lib/guardd/build-orchestrator.js',
     'lib/guardd/http-capture-manager.js',
@@ -150,7 +152,7 @@ test('release package audit requires the build profiling host assets', () => {
     'lib/guardd/build-session-service.js',
     'scripts/profile-build-and-review.sh',
     'scripts/reset-nosh-guard.sh',
-    'scripts/setup-nosh.sh',
+    'scripts/install-nosh-launchers.sh',
     'scripts/build-nosh-guard-host-bundle.sh',
     'scripts/build-nosh-guard-host-bundle-container.sh',
     'scripts/install-nosh-guard-host-bundle.sh',
@@ -178,7 +180,7 @@ test('release package audit requires the build profiling host assets', () => {
     'tests/nosh-egress-containment-probe.test.cjs',
     'tests/build-network-deny.test.cjs',
     'tests/reviewed-policy-enforcement.test.cjs',
-    'tests/nosh-setup.test.cjs',
+    'tests/nosh-launcher-install.test.cjs',
   ]) {
     assert.match(audit, new RegExp(required.replaceAll('/', '\\/').replaceAll('.', '\\.')));
   }

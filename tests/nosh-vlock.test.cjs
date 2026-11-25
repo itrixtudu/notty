@@ -34,7 +34,7 @@ function runNosh(fixture, args, env = {}) {
 }
 
 test('the common Nosh image installs vlock', () => {
-  const dockerfile = fs.readFileSync(path.join(appRoot, 'Dockerfile.nosh'), 'utf8');
+  const dockerfile = fs.readFileSync(path.join(appRoot, 'docker/Dockerfile.nosh'), 'utf8');
   assert.match(dockerfile, /^\s+vlock \\/m);
   assert.match(dockerfile, /\/etc\/notty\/container-user/);
   assert.match(

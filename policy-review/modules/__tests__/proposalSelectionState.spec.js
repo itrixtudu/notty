@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createSampleSemanticGraph } from '../policy-review/semanticGraph';
 import { resolveAllowProposalSelection } from '../policy-review/proposalDerivation';
+import { networkChoiceAcceptanceConflict } from '../policy-review/networkChoice';
 import {
     createPolicyReviewState,
     findSelectedRecords,
@@ -216,5 +217,51 @@ describe('network endpoint select all', () => {
         const cleared = reduce(allowed, { type: 'SELECT', selected: null });
         expect(cleared.selectedProposalIds).toEqual([]);
         expect(cleared.decisions).toEqual(allowed.decisions);
+    });
+});
+
+
+describe('network addressing choice', () => {
+    it('starts pending, allows several exact IPs, and rejects mixed bulk acceptance', () => {
+        const graph = structuredClone(createSampleSemanticGraph());
+        const original = graph.proposals[0];
+        graph.proposals = [
+            { ...original, id: 'proposal:dns', networkChoiceGroupId: 'network-choice:one', networkChoiceMode: 'managed-dns' },
+            { ...original, id: 'proposal:ip1', networkChoiceGroupId: 'network-choice:one', networkChoiceMode: 'observed-ip' },
+            { ...original, id: 'proposal:ip2', networkChoiceGroupId: 'network-choice:one', networkChoiceMode: 'observed-ip' },
+        ];
+        let state = createPolicyReviewState(graph);
+        expect(Object.values(state.decisions).every(decision => decision.disposition === 'needs-review')).toBe(true);
+        expect(networkChoiceAcceptanceConflict(graph.proposals, state.decisions, ['proposal:ip1', 'proposal:ip2'])).toBeNull();
+        expect(networkChoiceAcceptanceConflict(graph.proposals, state.decisions, ['proposal:dns', 'proposal:ip1'])).toBe('network-choice:one');
+        expect(reduce(state, { type: 'SET_BULK_PROPOSAL_DECISION',
+            proposalIds: graph.proposals.map(proposal => proposal.id), disposition: 'accept', rationale: 'Reviewed.' })).toBe(state);
+        state = reduce(state, { type: 'SELECT_NETWORK_MODE', groupId: 'network-choice:one', mode: 'observed-ip' });
+        expect(state.decisions['proposal:dns'].disposition).toBe('reject');
+        expect(state.decisions['proposal:ip1'].disposition).toBe('needs-review');
+        state = reduce(state, { type: 'SET_BULK_PROPOSAL_DECISION', proposalIds: ['proposal:ip1', 'proposal:ip2'],
+            disposition: 'accept', rationale: 'Both captured addresses are required.' });
+        expect(state.decisions['proposal:ip1'].disposition).toBe('accept');
+        expect(state.decisions['proposal:ip2'].disposition).toBe('accept');
+        expect(networkChoiceAcceptanceConflict(graph.proposals, state.decisions, ['proposal:dns'])).toBe('network-choice:one');
+        expect(reduce(state, { type: 'SET_DISPOSITION', proposalId: 'proposal:dns', disposition: 'accept' })).toBe(state);
+        state = reduce(state, { type: 'SELECT_NETWORK_MODE', groupId: 'network-choice:one', mode: 'managed-dns' });
+        expect(state.decisions['proposal:dns'].disposition).toBe('accept');
+        expect(state.decisions['proposal:ip1'].disposition).toBe('reject');
+        expect(state.decisions['proposal:ip2'].disposition).toBe('reject');
+    });
+
+    it('also rejects conflicting addressing modes through HTTP authority selection', () => {
+        const graph = structuredClone(createSampleSemanticGraph());
+        const original = graph.proposals[0];
+        graph.proposals = [
+            { ...original, id: 'proposal:dns', networkChoiceGroupId: 'network-choice:one', networkChoiceMode: 'managed-dns' },
+            { ...original, id: 'proposal:ip', networkChoiceGroupId: 'network-choice:one', networkChoiceMode: 'observed-ip', authorityGroupId: 'http-authority:one' },
+        ];
+        let state = createPolicyReviewState(graph);
+        state = reduce(state, { type: 'SELECT_NETWORK_MODE', groupId: 'network-choice:one', mode: 'managed-dns' });
+        expect(state.decisions['proposal:dns'].disposition).toBe('accept');
+        expect(reduce(state, { type: 'SELECT_AUTHORITY_VARIANT', proposalId: 'proposal:ip' })).toBe(state);
+        expect(reduce(state, { type: 'SET_DISPOSITION', proposalId: 'proposal:ip', disposition: 'accept' })).toBe(state);
     });
 });

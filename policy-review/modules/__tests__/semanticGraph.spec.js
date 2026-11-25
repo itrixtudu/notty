@@ -50,6 +50,25 @@ describe('semantic policy graph', () => {
         expect(() => validateSemanticGraph(graph)).toThrow('$.nodes[0].nodeType');
     });
 
+    it('requires exact addresses and a valid group for observed IP choices', () => {
+        const graph = createSampleSemanticGraph();
+        Object.assign(graph.proposals[0], {
+            networkChoiceGroupId: `network-choice:${'a'.repeat(64)}`,
+            networkChoiceMode: 'observed-ip',
+        });
+        graph.proposals[0].intent.peer = { kind: 'ipv4-cidr', value: '203.0.113.10/32' };
+        expect(validateSemanticGraph(graph)).toBe(graph);
+        graph.proposals[0].intent.peer.value = '203.0.113.0/24';
+        expect(() => validateSemanticGraph(graph)).toThrow('network addressing choice does not match its peer');
+        graph.proposals[0].intent.peer = { kind: 'ipv6-cidr', value: '2001:db8::10/128' };
+        expect(validateSemanticGraph(graph)).toBe(graph);
+        graph.proposals[0].intent.peer.value = '2001:db8::/64';
+        expect(() => validateSemanticGraph(graph)).toThrow('network addressing choice does not match its peer');
+        graph.proposals[0].intent.peer = { kind: 'ipv4', value: '203.0.113.10' };
+        graph.proposals[0].networkChoiceGroupId = '';
+        expect(() => validateSemanticGraph(graph)).toThrow('networkChoiceGroupId');
+    });
+
     it('rejects dangling observation endpoints', () => {
         const graph = createSampleSemanticGraph();
         graph.observations[0].subjectId = `missing:${'0'.repeat(64)}`;
@@ -87,7 +106,7 @@ describe('semantic policy graph', () => {
         );
     });
 
-    it('loads an explicit review URL without credentials, cache, redirects, or referrer', async () => {
+    it('loads an explicit review URL with same-origin credentials and no cache, redirects, or referrer', async () => {
         const sourceGraph = createSampleSemanticGraph();
         let request;
         const token = 'a'.repeat(64);
@@ -111,7 +130,7 @@ describe('semantic policy graph', () => {
             url: `http://127.0.0.1:43117/v1/graph/${token}`,
             options: {
                 method: 'GET',
-                credentials: 'omit',
+                credentials: 'same-origin',
                 cache: 'no-store',
                 redirect: 'error',
                 referrerPolicy: 'no-referrer',
@@ -119,39 +138,19 @@ describe('semantic policy graph', () => {
             },
         });
         await expect(fetchSemanticGraphUrl('file:///tmp/graph.json')).rejects.toThrow(
-            'exact tokenized',
+            'exact loopback',
         );
     });
 
-    it('accepts loopback diagnostics and only the exact launcher-attested bridge origin', () => {
-        const valid = `http://127.0.0.1:8765/v1/graph/${'a'.repeat(64)}`;
-        const bridgeOrigin = 'http://172.23.4.9:8765';
-        const bridge = `${bridgeOrigin}/v1/graph/${'b'.repeat(64)}`;
-        expect(normalizeLoopbackReviewGraphUrl(valid)).toBe(valid);
-        expect(normalizeLoopbackReviewGraphUrl(bridge, {
-            attestedGraphOrigin: bridgeOrigin,
-        })).toBe(bridge);
-        expect(() => normalizeLoopbackReviewGraphUrl(bridge)).toThrow('requires launcher');
-        expect(() => normalizeLoopbackReviewGraphUrl(bridge, {
-            attestedGraphOrigin: 'http://172.23.4.10:8765',
-        })).toThrow('does not match');
-        for (const invalid of [
-            `https://127.0.0.1:8765/v1/graph/${'a'.repeat(64)}`,
-            `http://localhost:8765/v1/graph/${'a'.repeat(64)}`,
-            `http://127.0.0.1:8765/v1/graph/${'a'.repeat(64)}?extra=1`,
-            `http://172.32.0.1:8765/v1/graph/${'a'.repeat(64)}`,
-            `http://172.17.999.1:8765/v1/graph/${'a'.repeat(64)}`,
-            `http://example.test:8765/v1/graph/${'a'.repeat(64)}`,
-            'http://127.0.0.1:8765/v1/graph/short',
-        ]) {
-            expect(() => normalizeLoopbackReviewGraphUrl(invalid)).toThrow('exact tokenized');
-        }
-        for (const origin of ['http://10.0.0.2:8765', 'http://192.168.16.3:8765']) {
-            const url = `${origin}/v1/graph/${'a'.repeat(64)}`;
-            expect(() => normalizeLoopbackReviewGraphUrl(url)).toThrow('requires launcher');
-            expect(normalizeLoopbackReviewGraphUrl(url, {
-                attestedGraphOrigin: origin,
-            })).toBe(url);
+    it('accepts loopback diagnostics and attested same-origin setup graphs', () => {
+        const origin = 'http://127.0.0.1:8765';
+        const diagnostic = `${origin}/v1/graph/${'a'.repeat(64)}`;
+        const managed = `${origin}/api/setup/reviews/${'b'.repeat(64)}/graph`;
+        expect(normalizeLoopbackReviewGraphUrl(diagnostic)).toBe(diagnostic);
+        expect(normalizeLoopbackReviewGraphUrl(managed, { attestedGraphOrigin: origin })).toBe(managed);
+        expect(() => normalizeLoopbackReviewGraphUrl(managed)).toThrow('requires launcher');
+        for (const invalid of ['http://172.24.0.2:3000', 'http://192.168.1.3:3000', 'http://localhost:8765']) {
+            expect(() => normalizeLoopbackReviewGraphUrl(`${invalid}/v1/graph/${'a'.repeat(64)}`)).toThrow();
         }
     });
 

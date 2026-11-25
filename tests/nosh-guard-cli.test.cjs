@@ -16,6 +16,16 @@ async function cliModule() {
   );
 }
 
+test('existing Guard runs can stop or remove without launch-only options', () => {
+  for (const action of ['stop', 'rm']) {
+    const result = childProcess.spawnSync(process.execPath,
+      ['scripts/nosh-guard.mjs', 'run', '--action', action, '--name', 'existing-run', '--dry-run'],
+      { cwd: appRoot, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { dryRun: true, action, name: 'existing-run' });
+  }
+});
+
 function guardedRun(overrides = {}) {
   return {
     runId: 'run-interactive',
@@ -72,16 +82,24 @@ test('interactive guarded start revalidates, attaches, stops, and removes', asyn
   ]);
   assert.equal(spawns.length, 1);
   assert.equal(spawns[0].command, 'docker');
-  assert.deepEqual(spawns[0].argv, [
+  assert.deepEqual(spawns[0].argv.slice(0, spawns[0].argv.indexOf('a'.repeat(64)) + 1), [
     '--host',
     'unix:///run/docker-test.sock',
     'exec',
     '-it',
+    ...((process.env.NOSH_CALLER_TERM ?? process.env.TERM) !== undefined
+      ? ['--env', `TERM=${process.env.NOSH_CALLER_TERM ?? process.env.TERM}`,
+        '--env', `NOSH_CALLER_TERM=${process.env.NOSH_CALLER_TERM ?? process.env.TERM}`]
+      : ['--env', 'TERM', '--env', 'NOSH_CALLER_TERM']),
     '--workdir',
     '/workspace',
     'a'.repeat(64),
-    '/bin/bash',
   ]);
+  const shell = spawns[0].argv.slice(spawns[0].argv.indexOf('a'.repeat(64)) + 1);
+  assert.deepEqual(shell.slice(0, 2), ['/bin/bash', '-c']);
+  assert.match(shell[4], /export TERM=xterm-256color/);
+  assert.match(shell[4], /source "\$HOME\/\.bashrc"/);
+  assert.match(shell[4], /export TERM="\$_nosh_caller_term"/);
   assert.deepEqual(spawns[0].options, { stdio: 'inherit' });
 });
 

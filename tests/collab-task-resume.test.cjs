@@ -6,7 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const cp = require('node:child_process');
 const crypto = require('node:crypto');
-const { createSessionManager, buildAgentPrompt } = require('../lib/collab/session.cjs');
+const { createSessionManager: baseCreateSessionManager, buildAgentPrompt } = require('../lib/collab/session.cjs');
+const createSessionManager = options => baseCreateSessionManager({
+  credentialFile: '/fixture/collab-agent.json', ...options,
+});
 
 test('named task resumes exact role IDs across stop and model changes; missing history blocks all launches', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notty-task-launch-'));
@@ -87,6 +90,9 @@ test('startup orchestration precedes role guidance and forbids idle exploration'
   assert.match(prompt, /end your turn silently/);
   assert.match(prompt, /Do not explore the repository/);
   assert.match(prompt, /report one clear connection failure and stop/);
+  assert.ok(prompt.startsWith('DEPENDENCY POLICY:'));
+  assert.match(prompt, /ask the user to retrieve or provide it/);
+  assert.match(prompt, /never authorization to bypass this rule/);
 });
 
 test('dangerous bypass omits sandbox advice but keeps outcome guidance', () => {

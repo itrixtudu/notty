@@ -63,7 +63,7 @@ starts the digest-pinned managed proxy, attaches the dedicated BuildKit builder
 to its bridge, injects the proxy variables and public per-run CA into opted-in
 Dockerfile stages, and records private exact-request digests, redirects,
 response identities, and content-addressed response objects. The CA private key
-never enters the build, and `Dockerfile.nosh` removes the public CA before the
+never enters the build, and `docker/Dockerfile.nosh` removes the public CA before the
 final image is emitted. A Dockerfile must contain the exact
 `# nosh-http-capture-ca-secret=v1` marker before managed capture is allowed.
 
@@ -76,7 +76,7 @@ bypass, opaque CONNECT, certificate pinning, incomplete/oversize bodies, and
 unmatched evidence also remain explicit gaps. Burp HAR import is review context
 only and cannot attest capture completeness.
 
-Consequently, the current `mitmproxy` mode intentionally finishes as
+Consequently, `build net learn --http-capture mitmproxy` intentionally finishes as
 diagnostic-only (status 1) after preserving its private evidence; it does not
 advance a candidate. Use `--http-capture none` for the present successful basic
 eBPF/DNS learner acceptance test. Managed capture becomes candidate-eligible
@@ -104,7 +104,7 @@ Common structured options are:
 --push                      push instead of loading locally
 --output DESTINATION        select an explicit Buildx output
 --no-load                   retain only cache/explicit outputs
---http-capture MODE         with net learn: none (default) or mitmproxy
+--http-capture MODE         none (default) or mitmproxy
 --json                      with net learn: print the redacted portable result
 --private-json              print the sensitive full result instead of summary
 ```
@@ -150,6 +150,77 @@ This opt-in cold profile includes the large Ollama distribution download and
 the correspondingly larger image export. The target does not embed models or
 Ollama daemon state.
 
+## Private HTTPS inspection
+
+Capture is opt-in and uses the already-local pinned mitmproxy image. The setup
+flow never pulls the collector or installs missing tools. Provide missing
+prerequisites before running the dependent workflow.
+
+```sh
+nosh build profile --http-capture mitmproxy .
+nosh setup profile build --kind net --http-capture mitmproxy
+nosh setup profile dev --kind net --http-capture mitmproxy
+nosh setup profile run --kind net --http-capture mitmproxy
+./scripts/profile-build-and-run.sh --http-capture mitmproxy
+```
+
+The Setup editor saves an `httpCapture` choice independently for BUILD, DEV,
+and RUN; command-line Profile overrides are invocation-only. It applies to
+observation actions, not ordinary unmanaged/audit/enforce launches. A custom
+build Dockerfile still needs the documented public-CA secret contract. Generated
+BUILD command recipes mount the CA and a temporary combined trust bundle for
+that command only.
+
+The HTTP(S) selector enables the managed mitmproxy debug inspector. There is
+no live Burp provider or public Burp HAR-import workflow. Runtime inspection
+uses scoped egress learning; its native `.mitm` archive format does not make
+it a full-runtime Guard learning mode. Debug captures remain ineligible for
+policy activation, and the L7 enforcement projection remains render-only.
+
+Each build pass prints a capture ID; cold and warm passes have separate files
+and share a temporary CA so cached build trust remains valid. The runtime phase
+has its own capture and CA. Open completed or partial captures afterward:
+
+```sh
+nosh capture open CAPTURE_ID
+# Guard owns DEV/RUN archives; use the same explicit root boundary as profiling.
+sudo nosh capture open RUNTIME_RUN_ID
+# Choose another loopback port if necessary.
+nosh capture open CAPTURE_ID --port 8082
+```
+
+The viewer uses the pinned local image, disables its proxy listener, publishes
+only on `127.0.0.1`, and prints its authentication token. Stop it with Ctrl-C.
+Full headers and bounded payloads may contain credentials; archives stay outside
+the project and portable reports. Keep or delete the private capture directory
+and its `~/.nosh/http-captures/ID.json` index explicitly. No automatic expiry is
+performed.
+
+Debug recording streams HTTP/SSE and WebSockets without waiting for complete
+bodies. It retains at most 8 MiB per HTTP body or WebSocket history, 256 MiB of
+native flows per session, and 10,000 flows. Memory/concurrency limits can also
+truncate recording. These limits affect stored inspection data, not forwarded
+application bytes. `debug.ndjson` records timing, errors, truncation, and the
+final archive status. `http.ndjson` remains the sanitized evidence stream.
+Private build captures live below the persisted bundle's
+`private/http-capture/{cold,warm}/`; guarded captures live in the daemon's
+`evidence/RUN_ID/http-capture/`. Only public CA material enters workloads.
+
+A successful debug build profile may be complete for performance analysis while
+`candidateEligible` is false. Runtime capture returns `NoshEgressCaptureResult`
+and never creates or advances a network candidate. Its independent kernel
+manifest is marked diagnostic-only. Missing proxy-origin provenance remains
+visible, and `build net learn` continues to reject incomplete authority. The
+combined wrapper can run the exact successfully built image without claiming a
+new runtime policy candidate.
+
+Proxy timings include instrumentation overhead. Registry/base-image pulls,
+clients ignoring proxy settings, certificate pinning, and QUIC remain coverage
+boundaries. No host certificate store is changed and upstream TLS validation
+remains enabled. Use ordinary no-capture learning for policy-eligible evidence;
+DNS/IP choices and target-specific exports are described in
+[nosh-policy-review.md](nosh-policy-review.md).
+
 ## Combined build and three-minute runtime profile
 
 The repository includes a non-destructive demonstration workflow:
@@ -166,7 +237,7 @@ observation. It has no separate dnsmasq/nftables gateway-image prerequisite;
 the Guard host-bundle verification checks the packaged loader and its kernel
 requirements before a run is released.
 
-1. captures the canonical `Dockerfile.nosh` build profile and displays its
+1. captures the canonical `docker/Dockerfile.nosh` build profile and displays its
    verified report;
 2. runs the locally loaded image with
    `nosh net learn --duration 180 --start-app`, elevating only that
@@ -200,7 +271,7 @@ Review UI image, and opens the review automatically. For separately pinned
 review images, configure them once:
 
 ```bash
-./scripts/setup-nosh.sh \
+./scripts/install-nosh-launchers.sh \
   --policy-tooling-image sha256:<approved-64-hex-tooling-image-id> \
   --policy-review-ui-image sha256:<approved-64-hex-review-ui-image-id>
 ./scripts/profile-build-and-review.sh --cache-mode cold
@@ -393,7 +464,7 @@ The host requires:
 - the running root `nosh-guardd` manager and its mode-`0600` Unix socket;
 - a root-owned, non-group/world-writable `nosh-guard` helper at
   `$NOSH_GUARD_PREFIX/bin/nosh-guard` (default
-  `/usr/local/bin/nosh-guard`, with `NOSH_GUARD_PRIVILEGED_BIN` as an exact
+  `/opt/notty/bin/nosh-guard`, with `NOSH_GUARD_PRIVILEGED_BIN` as an exact
   helper override) for the narrow `build-session
   begin|finish|abort|exported` elevation calls;
 - `$NOSH_GUARD_PREFIX/libexec/nosh-build/nosh-build-loader` version 4;
@@ -423,10 +494,10 @@ relocatable, but `/etc/nosh-guard`, `/var/lib/nosh-guard`, the runtime socket,
 systemd unit destination, and sudoers destination remain fixed host-integration
 paths.
 
-Run `./scripts/setup-nosh.sh` to create the user launchers and path record. This
+Run `./scripts/install-nosh-launchers.sh` to create the user launchers and path record. This
 unprivileged command never invokes sudo. If the root Guard is absent, it prints
 the checksum verification, private extraction, and host-bundle installer
-commands to review and run. `./scripts/setup-nosh.sh --check` verifies both launcher
+commands to review and run. `./scripts/install-nosh-launchers.sh --check` verifies both launcher
 and host readiness; `--guard-prefix /opt/notty` selects a custom root-owned
 software prefix.
 
@@ -434,7 +505,7 @@ The ordinary launcher resolves Guard as `NOSH_GUARD_BIN`, the strict user path
 record, the checkout's `bin/nosh-guard`, then `PATH`. Privileged build-session
 resolution is separate: an explicit caller path, then
 `NOSH_GUARD_PRIVILEGED_BIN`, `NOSH_GUARD_PREFIX`, the user path record, the
-root install receipt, and finally `/usr/local/bin/nosh-guard`. Every selected
+root install receipt, and finally `/opt/notty/bin/nosh-guard`. Every selected
 privileged helper is canonicalized and revalidated inside a root-owned,
 non-writable path before each elevation call.
 
@@ -452,7 +523,7 @@ Before a real build profile, also verify the build-specific pieces without
 attaching a sensor:
 
 ```bash
-guard_prefix="${NOSH_GUARD_PREFIX:-/usr/local}"
+guard_prefix="${NOSH_GUARD_PREFIX:-/opt/notty}"
 docker context inspect --format '{{json .Endpoints.docker.Host}}'
 docker info --format '{{json .}}'
 docker buildx version
@@ -558,10 +629,10 @@ the pinned Node.js runtime cannot be overridden.
 The grouped flow requires exactly one matching archive, checksum, and safe
 installer, and removes its unprivileged work directory on exit.
 
-The default software prefix is `/usr/local`. To use a reviewed root-owned
+The default software prefix is `/opt/notty`. To use a reviewed root-owned
 prefix such as `/opt/notty`, pass `--prefix /opt/notty` to `install`,
 `verify`, and `uninstall`, and record the same choice with
-`./scripts/setup-nosh.sh --guard-prefix /opt/notty`. The installer renders the
+`./scripts/install-nosh-launchers.sh --guard-prefix /opt/notty`. The installer renders the
 manifest-covered wrappers, adapter paths, service units, verifier, and sudoers
 commands for that prefix. Fixed configuration, state, socket, unit, and
 sudoers locations do not move.
@@ -640,9 +711,9 @@ network contract and never deletes Guard state or evidence.
 Verify or remove a deployed bundle with its installed scripts:
 
 ```bash
-sudo /usr/local/libexec/nosh-guard/nosh-guard-host-verify --deep
-sudo /usr/local/lib/notty/nosh-guard/current/install.sh verify --deep
-sudo /usr/local/lib/notty/nosh-guard/current/install.sh uninstall
+sudo /opt/notty/libexec/nosh-guard/nosh-guard-host-verify --deep
+sudo /opt/notty/lib/notty/nosh-guard/current/install.sh verify --deep
+sudo /opt/notty/lib/notty/nosh-guard/current/install.sh uninstall
 ```
 
 For a custom prefix, replace `/usr/local` in all three commands and pass the
@@ -658,7 +729,7 @@ already damaged installation.
 
 The bundle intentionally does not install Docker, Buildx, sudo, systemd,
 Tetragon, Inspektor Gadget, nftables, AppArmor tools, or a compiler toolchain.
-It also does not add BPF privileges or host sockets to `Dockerfile.nosh`; all
+It also does not add BPF privileges or host sockets to `docker/Dockerfile.nosh`; all
 collector authority remains in the root host daemon and loader binaries.
 The bundled Node executable comes from the pinned Bookworm builder image and
 still uses the target's dynamic loader, libc, libstdc++, and related system

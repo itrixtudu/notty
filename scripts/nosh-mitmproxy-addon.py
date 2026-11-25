@@ -7,7 +7,9 @@ values to its NDJSON output. Exact request targets remain bound by SHA-256.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -15,16 +17,18 @@ import re
 import stat
 import sys
 import tempfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urljoin, urlsplit
 
 try:
-    from mitmproxy import ctx, http
+    from mitmproxy import ctx, http, io as mitm_io
 except ImportError:  # Allows the sanitizer self-test without mitmproxy installed.
     ctx = None
     http = None
+    mitm_io = None
 
 
 API_VERSION = "notty.dev/v1alpha1"
@@ -64,6 +68,315 @@ EVIDENCE_MAX_BYTES = 128 * 1024 * 1024
 EVIDENCE_STATS_RESERVE = 64 * 1024
 EVIDENCE_MAX_RECORDS = 1_000_000
 EVIDENCE_MAX_LINE_BYTES = 1024 * 1024
+DEBUG_MAX_BYTES = 256 * 1024 * 1024
+DEBUG_MAX_BODY_BYTES = 8 * 1024 * 1024
+DEBUG_MAX_ACTIVE_BYTES = 64 * 1024 * 1024
+DEBUG_MAX_ACTIVE_FLOWS = 256
+DEBUG_MAX_FLOWS = 10_000
+DEBUG_LOG_MAX_BYTES = 16 * 1024 * 1024
+SCAN_CHUNK_BYTES = 64 * 1024
+
+
+def inspection_rules(value: Any) -> list[tuple[str, bytes]]:
+    if not isinstance(value, list) or len(value) > 32:
+        raise ValueError("inspection accepts at most 32 keyword rules")
+    rules = {}
+    for rule in value:
+        if not isinstance(rule, dict) or rule.keys() != {"id", "keyword"}:
+            raise ValueError("inspection rules require an id and keyword")
+        name, keyword = rule["id"], rule["keyword"]
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name)
+                or name in rules or not isinstance(keyword, str)
+                or not 1 <= len(keyword.encode()) <= 256 or re.search(r"[\x00-\x1f\x7f]", keyword)):
+            raise ValueError("invalid or duplicate inspection rule")
+        rules[name] = keyword.encode()
+    return list(rules.items())
+
+
+class InspectionBody:
+    """Hash transferred entity bytes and match UTF-8 literals in bounded decoded windows."""
+
+    def __init__(self, headers: Any, rules: list[tuple[str, bytes]]) -> None:
+        self.digest = hashlib.sha256()
+        self.bytes = self.scanned = 0
+        self.rules = rules
+        self.counts = [0] * len(rules)
+        self.tails = [b""] * len(rules)
+        self.status = "complete" if rules else "disabled"
+        self.decoder = None
+        self.utf8 = codecs.getincrementaldecoder("utf-8")()
+        encoding = headers.get("content-encoding", "identity").lower().strip()
+        mime, _, parameters = headers.get("content-type", "").lower().partition(";")
+        if rules:
+            if (not (mime.startswith("text/") or mime.endswith(("/json", "+json", "/xml", "+xml",
+                    "/javascript", "/x-www-form-urlencoded")))
+                    or re.search(r"""charset\s*=\s*["']?(?!utf-8\b|us-ascii\b)[a-z0-9-]+""", parameters)):
+                self.status = "unsupported-content"
+            elif encoding in ("gzip", "deflate"):
+                self.decoder = zlib.decompressobj(31 if encoding == "gzip" else 15)
+            elif encoding not in ("", "identity"):
+                self.status = "unsupported-encoding"
+
+    def scan(self, data: bytes) -> None:
+        available = DEBUG_MAX_BODY_BYTES - self.scanned
+        selected = data[:available]
+        self.utf8.decode(selected)
+        for index, (_, needle) in enumerate(self.rules):
+            window = self.tails[index] + selected
+            # Nonoverlapping counts are stable across chunk boundaries.
+            found = window.count(needle)
+            self.counts[index] += found
+            if len(needle) > 1:
+                # 0xff cannot occur in validated UTF-8. Keep only the suffix after the
+                # last consumed match, even for self-overlapping literals such as "aaa".
+                unmatched = window.replace(needle, b"\xff")[-(len(needle) - 1):]
+                self.tails[index] = unmatched.rsplit(b"\xff", 1)[-1]
+        self.scanned += len(selected)
+        if len(data) > available:
+            self.status = "limit"
+
+    def feed(self, data: bytes) -> None:
+        self.digest.update(data)
+        self.bytes += len(data)
+        if self.status != "complete":
+            return
+        try:
+            for offset in range(0, len(data), SCAN_CHUNK_BYTES):
+                part = data[offset:offset + SCAN_CHUNK_BYTES]
+                if self.decoder is None:
+                    self.scan(part)
+                else:
+                    while part and self.status == "complete":
+                        self.scan(self.decoder.decompress(part, SCAN_CHUNK_BYTES))
+                        part = self.decoder.unconsumed_tail
+                        if self.decoder.unused_data:
+                            self.status = "unsupported-encoding"
+                if self.status != "complete":
+                    break
+        except (UnicodeDecodeError, zlib.error):
+            self.status = "decode-error"
+
+    def finish(self, complete: bool) -> dict[str, Any]:
+        if complete and self.bytes == 0 and self.rules:
+            self.status = "complete"
+        if self.status == "complete":
+            if not complete:
+                self.status = "interrupted"
+            elif self.decoder and self.bytes and not self.decoder.eof:
+                self.status = "decode-error"
+            else:
+                try:
+                    self.utf8.decode(b"", final=True)
+                except UnicodeDecodeError:
+                    self.status = "decode-error"
+        self.tails.clear()
+        self.decoder = self.utf8 = None
+        return {"representation": "http-entity", "digest": "sha256:" + self.digest.hexdigest(),
+                "bytes": self.bytes, "complete": complete,
+                "scan": {"status": self.status, "bytes": self.scanned,
+                         "matches": [{"id": name, "count": count}
+                                     for (name, _), count in zip(self.rules, self.counts) if count]}}
+
+
+class BoundedFlowBuffer(io.BytesIO):
+    def __init__(self, limit: int) -> None:
+        super().__init__()
+        self.limit = limit
+
+    def write(self, value: bytes) -> int:
+        if self.tell() + len(value) > self.limit:
+            raise ValueError("private flow archive quota reached")
+        return super().write(value)
+
+
+class NoshDebugCapture:
+    """Private inspection only: forward each chunk immediately and retain bounds.
+
+    Native flows contain secrets. They never become portable policy evidence.
+    Streamed bodies, including complete private copies, never enter the CAS.
+    """
+
+    def __init__(self, flow_file: Any, log_file: Any, phase: str, on_failure: Any = None) -> None:
+        self.flow_file = flow_file
+        self.log_file = log_file
+        self.phase = phase
+        self.on_failure = on_failure
+        self.active: dict[str, dict[str, Any]] = {}
+        self.active_bytes = 0
+        self.written_bytes = 0
+        self.written_flows = 0
+        self.log_bytes = 0
+        self.dropped_flows = 0
+        self.truncated_flows = 0
+        self.issues: set[str] = set()
+
+    def track(self, flow: Any) -> dict[str, Any] | None:
+        if flow.id in self.active:
+            return self.active[flow.id]
+        if flow.metadata.get("nosh_debug_skipped"):
+            return None
+        if (len(self.active) >= DEBUG_MAX_ACTIVE_FLOWS
+                or self.written_flows >= DEBUG_MAX_FLOWS
+                or self.written_bytes >= DEBUG_MAX_BYTES):
+            flow.metadata["nosh_debug_skipped"] = True
+            self.dropped_flows += 1
+            self.issues.add("private-flow-quota")
+            return None
+        entry = {"flow": flow, "request": bytearray(), "response": bytearray(),
+                 "requestBytes": 0, "responseBytes": 0, "websocketBytes": 0,
+                 "messages": [], "retainedBytes": 0, "truncated": False}
+        self.active[flow.id] = entry
+        return entry
+
+    def stream(self, flow: Any, side: str) -> Any:
+        entry = self.track(flow)
+
+        def forward(chunk: bytes) -> bytes:
+            if entry is not None and not entry.get("finished"):
+                entry[f"{side}Bytes"] += len(chunk)
+                available = max(0, min(
+                    DEBUG_MAX_BODY_BYTES - len(entry[side]),
+                    DEBUG_MAX_ACTIVE_BYTES - self.active_bytes,
+                ))
+                retained = chunk[:available]
+                entry[side].extend(retained)
+                entry["retainedBytes"] += len(retained)
+                self.active_bytes += len(retained)
+                if len(retained) != len(chunk):
+                    entry["truncated"] = True
+                    self.issues.add("private-body-truncated")
+            return chunk
+
+        return forward
+
+    def websocket_message(self, flow: Any) -> None:
+        entry = self.track(flow)
+        message = flow.websocket.messages[-1]
+        if entry is not None:
+            length = len(message.content)
+            entry["websocketBytes"] += length
+            if (entry["websocketBytes"] <= DEBUG_MAX_BODY_BYTES
+                    and self.active_bytes + length <= DEBUG_MAX_ACTIVE_BYTES
+                    and len(entry["messages"]) < DEBUG_MAX_FLOWS):
+                entry["messages"].append(message)
+                entry["retainedBytes"] += length
+                self.active_bytes += length
+            else:
+                entry["truncated"] = True
+                self.issues.add("private-websocket-truncated")
+        # The current message remains available to other hooks. Earlier
+        # messages are retained only by the bounded private recorder.
+        flow.websocket.messages[:] = [message]
+
+    def _log(self, record: dict[str, Any], terminal: bool = False) -> None:
+        payload = (stable_json(record) + "\n").encode("utf-8")
+        limit = DEBUG_LOG_MAX_BYTES if terminal else DEBUG_LOG_MAX_BYTES - 4096
+        if self.log_bytes + len(payload) > limit:
+            self.issues.add("private-diagnostics-quota")
+            return
+        try:
+            self.log_file.write(payload)
+            self.log_file.flush()
+            self.log_bytes += len(payload)
+        except OSError:
+            self.issues.add("private-diagnostics-write-failed")
+            if self.on_failure:
+                self.on_failure(None, "private HTTP metadata writer failed")
+
+    @staticmethod
+    def _connection(connection: Any) -> dict[str, Any]:
+        return {name: getattr(connection, name, None) for name in (
+            "peername", "sockname", "sni", "tls_version", "cipher",
+            "timestamp_start", "timestamp_tcp_setup", "timestamp_tls_setup",
+            "timestamp_end",
+        )}
+
+    def finish(self, flow: Any, interrupted: bool = False) -> None:
+        entry = self.active.pop(flow.id, None)
+        if entry is None:
+            return
+        entry["finished"] = True
+        self.active_bytes -= entry["retainedBytes"]
+        interrupted = interrupted or flow.request.timestamp_end is None or (
+            flow.response is not None and flow.response.timestamp_end is None
+        )
+        timing = {
+            "requestStart": getattr(flow.request, "timestamp_start", None),
+            "requestEnd": getattr(flow.request, "timestamp_end", None),
+            "responseStart": getattr(flow.response, "timestamp_start", None),
+            "responseEnd": getattr(flow.response, "timestamp_end", None),
+        }
+        metadata = {
+            "phase": self.phase, "inspectionOnly": True,
+            "truncated": entry["truncated"], "interrupted": interrupted,
+            "requestBytes": entry["requestBytes"],
+            "responseBytes": entry["responseBytes"],
+            "websocketBytes": entry["websocketBytes"],
+            "timing": timing,
+        }
+        if entry["truncated"]:
+            self.truncated_flows += 1
+        if interrupted:
+            self.issues.add("private-flow-interrupted")
+        archived = False
+        try:
+            if self.written_flows >= DEBUG_MAX_FLOWS:
+                raise ValueError("private flow count quota reached")
+            copied = flow.copy()
+            copied.id = flow.id
+            copied.metadata["nosh_debug_capture"] = metadata
+            copied.request.raw_content = bytes(entry["request"])
+            if copied.response is not None:
+                copied.response.raw_content = bytes(entry["response"])
+            if copied.websocket is not None:
+                copied.websocket.messages = entry["messages"]
+            buffer = BoundedFlowBuffer(DEBUG_MAX_BYTES - self.written_bytes)
+            mitm_io.FlowWriter(buffer).add(copied)
+            payload = buffer.getvalue()
+            offset = self.flow_file.tell()
+            try:
+                self.flow_file.write(payload)
+                self.flow_file.flush()
+            except OSError:
+                # Keep the preceding archive readable after a short/disk-full write.
+                self.flow_file.seek(offset)
+                self.flow_file.truncate(offset)
+                raise
+            self.written_bytes += len(payload)
+            self.written_flows += 1
+            archived = True
+        except (OSError, ValueError, TypeError) as error:
+            self.dropped_flows += 1
+            self.issues.add("private-flow-write-failed")
+            if self.on_failure and isinstance(error, (OSError, TypeError)):
+                self.on_failure(None, "private HTTP archive writer failed")
+        self._log({
+            "recordKind": "debug-http-exchange", "exchangeId": flow.id,
+            "archived": archived, **metadata,
+            "client": self._connection(flow.client_conn),
+            "server": self._connection(flow.server_conn),
+            "error": str(flow.error) if flow.error else None,
+        })
+
+    def done(self) -> None:
+        for entry in list(self.active.values()):
+            self.finish(entry["flow"], interrupted=True)
+        self._log({
+            "recordKind": "debug-capture-stats", "phase": self.phase,
+            "inspectionOnly": True, "complete": not self.issues,
+            "flows": self.written_flows, "bytes": self.written_bytes,
+            "droppedFlows": self.dropped_flows,
+            "truncatedFlows": self.truncated_flows,
+            "issues": sorted(self.issues),
+            "limits": {"archiveBytes": DEBUG_MAX_BYTES, "bodyBytes": DEBUG_MAX_BODY_BYTES,
+                       "activeBytes": DEBUG_MAX_ACTIVE_BYTES, "flows": DEBUG_MAX_FLOWS},
+        }, terminal=True)
+        for handle in (self.flow_file, self.log_file):
+            try:
+                handle.flush()
+                os.fsync(handle.fileno())
+            finally:
+                handle.close()
 
 
 def stable_json(value: Any) -> str:
@@ -253,6 +566,10 @@ class NoshHttpEvidence:
             "reviewOnlyRecords": 0,
         }
         self.coverage_gaps: set[str] = set()
+        self.debug: NoshDebugCapture | None = None
+        self.inspection = False
+        self.rules = []
+        self.bodies: dict[tuple[str, str], tuple[Any, InspectionBody]] = {}
 
     def load(self, _loader: Any) -> None:
         try:
@@ -308,7 +625,38 @@ class NoshHttpEvidence:
             if self.collector_image_digest != PINNED_IMAGE_DIGEST:
                 raise ValueError("managed HTTP collector image digest is not pinned")
             self._open_evidence()
-            self._initialize_cas()
+            purpose = os.environ.get("NOSH_HTTP_CAPTURE_PURPOSE", "evidence")
+            phase = os.environ.get("NOSH_HTTP_CAPTURE_PHASE", "build")
+            if purpose not in {"evidence", "debug", "inspection"} or phase not in {"build", "dev", "run"}:
+                raise ValueError("HTTP capture purpose or phase is invalid")
+            self.inspection = purpose == "inspection"
+            if self.inspection:
+                if self.mode != "observe" or phase == "build":
+                    raise ValueError("runtime inspection requires observe mode and DEV or RUN")
+                rules_path = self._run_child_env_path("NOSH_HTTP_SCAN_RULES")
+                fd = os.open(rules_path, os.O_RDONLY | os.O_NOFOLLOW)
+                with os.fdopen(fd, "rb") as rules:
+                    meta = os.fstat(fd)
+                    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                            or meta.st_nlink != 1 or meta.st_size > 65536 or meta.st_mode & 0o077):
+                        raise ValueError("unsafe inspection rules file")
+                    self.rules = inspection_rules(json.load(rules))
+            else:
+                self._initialize_cas()
+            if purpose == "debug" or (self.inspection and os.environ.get("NOSH_HTTP_FLOW_PATH")):
+                if self.mode != "observe":
+                    raise ValueError("debug capture requires observe mode")
+                flow_path = self._run_child_env_path("NOSH_HTTP_FLOW_PATH")
+                debug_path = self._run_child_env_path("NOSH_HTTP_DEBUG_PATH")
+                if len({flow_path, debug_path, self.evidence_path}) != 3:
+                    raise ValueError("HTTP capture outputs must use distinct paths")
+                flow_file = self._open_private_binary(flow_path)
+                try:
+                    debug_file = self._open_private_binary(debug_path)
+                except Exception:
+                    flow_file.close()
+                    raise
+                self.debug = NoshDebugCapture(flow_file, debug_file, phase, self._fatal if self.inspection else None)
             if self.mode != "observe":
                 manifest_path = self._run_child_env_path("NOSH_HTTP_CONTENT_MANIFEST")
                 self.manifest = self._load_manifest(manifest_path)
@@ -359,6 +707,19 @@ class NoshHttpEvidence:
             raise ValueError("HTTP evidence path has an unexpected owner")
         os.fchmod(descriptor, 0o600)
         self.evidence_handle = os.fdopen(descriptor, "w", encoding="utf-8", buffering=1)
+
+    def _open_private_binary(self, selected: Path) -> Any:
+        selected.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._trusted_directory(selected.parent, "HTTP debug parent")
+        descriptor = os.open(selected, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        details = os.fstat(descriptor)
+        if (not stat.S_ISREG(details.st_mode) or details.st_nlink != 1
+                or details.st_uid != os.geteuid()):
+            os.close(descriptor)
+            raise ValueError("HTTP debug output must be a private regular file")
+        os.fchmod(descriptor, 0o600)
+        return os.fdopen(descriptor, "wb")
 
     @staticmethod
     def _trusted_directory(directory: Path, label: str) -> None:
@@ -626,6 +987,13 @@ class NoshHttpEvidence:
             "proxyAddress": proxy_address,
             "proxyPort": proxy_port,
         }
+        if self.inspection:
+            summary = self._finish_body(flow, "request")
+            if not summary["complete"]:
+                self.coverage_gaps.add("incomplete-request-body")
+            record.update(bodyInspection=summary,
+                          requestBodyDigest=summary["digest"] if summary["complete"] else None,
+                          requestBodyBytes=summary["bytes"] if summary["complete"] else None)
         return record
 
     @staticmethod
@@ -797,6 +1165,10 @@ class NoshHttpEvidence:
 
     def request(self, flow: Any) -> None:
         try:
+            # With streaming, an origin may answer before an upload finishes.
+            # The response hook has already emitted the conservative identity.
+            if flow.metadata.get("nosh_request_record") is not None:
+                return
             record = self._request_record(flow)
             flow.metadata["nosh_request_record"] = record
             self._emit(record)
@@ -831,27 +1203,54 @@ class NoshHttpEvidence:
 
     def requestheaders(self, flow: Any) -> None:
         try:
-            flow.request.stream = False
+            flow.request.stream = self._stream(flow, "request")
         except Exception as error:
             self._fatal(flow, f"HTTP request buffering failed: {error}")
 
     def responseheaders(self, flow: Any) -> None:
         try:
-            flow.response.stream = False
+            flow.response.stream = self._stream(flow, "response")
         except Exception as error:
             self._fatal(flow, f"HTTP response buffering failed: {error}")
+
+    def _stream(self, flow: Any, side: str) -> Any:
+        archive = self.debug.stream(flow, side) if self.debug else None
+        if not self.inspection:
+            return archive or False
+        if len(self.bodies) >= DEBUG_MAX_ACTIVE_FLOWS * 2:
+            return archive or True
+        body = InspectionBody(getattr(flow, side).headers, self.rules)
+        key = (flow.id, side)
+        self.bodies[key] = (flow, body)
+
+        def forward(chunk: bytes) -> bytes:
+            # A server can answer before the client finishes uploading.
+            if key in self.bodies:
+                body.feed(chunk)
+            return archive(chunk) if archive else chunk
+
+        return forward
+
+    def _finish_body(self, flow: Any, side: str) -> dict[str, Any]:
+        active = self.bodies.pop((flow.id, side), None)
+        if active is None:
+            return {"representation": "http-entity", "digest": None, "bytes": 0, "complete": False,
+                    "scan": {"status": "capacity", "bytes": 0, "matches": []}}
+        return active[1].finish(getattr(flow, side).timestamp_end is not None and not flow.error)
 
     def response(self, flow: Any) -> None:
         try:
             request_record = flow.metadata.get("nosh_request_record")
             if request_record is None:
                 request_record = self._request_record(flow)
+                flow.metadata["nosh_request_record"] = request_record
                 self._emit(request_record)
                 self.counts["requests"] += 1
             response = flow.response
             raw_body = response.raw_content
             streamed = bool(response.stream)
-            complete = raw_body is not None and not streamed
+            summary = self._finish_body(flow, "response") if self.inspection else None
+            complete = summary["complete"] if summary else raw_body is not None and not streamed
             if not complete:
                 self.counts["incompleteBodies"] += 1
                 self.incomplete_response_records += 1
@@ -893,7 +1292,7 @@ class NoshHttpEvidence:
                 flow.response.timestamp_start = upstream_timestamp
                 response = flow.response
                 flow.metadata["nosh_delivery"] = "buffered"
-            elif self.mode == "observe" and complete:
+            elif self.mode == "observe" and complete and not self.inspection:
                 if len(raw_body) > self.maximum_body_bytes:
                     self.coverage_gaps.add("oversized-body")
                     self.content_assurance_gaps.add("oversized-body")
@@ -932,8 +1331,8 @@ class NoshHttpEvidence:
                 "contentType": response.headers.get("content-type") or None,
                 "contentEncoding": response.headers.get("content-encoding") or None,
                 "headersDigest": response_headers_digest(response.headers),
-                "bodyDigest": sha256(raw_body) if complete else None,
-                "bodyBytes": len(raw_body) if complete else None,
+                "bodyDigest": (summary["digest"] if summary else sha256(raw_body)) if complete else None,
+                "bodyBytes": (summary["bytes"] if summary else len(raw_body)) if complete else None,
                 "decodedBodyDigest": None,
                 "decodedBodyBytes": None,
                 "bodyComplete": complete,
@@ -944,6 +1343,13 @@ class NoshHttpEvidence:
                 "upstreamAddress": upstream_address,
                 "upstreamPort": upstream_port,
             }
+            if summary:
+                record["bodyInspection"] = summary
+                flow.metadata["nosh_response_emitted"] = True
+                # Retain bounded media type/encoding only; parameters can include secrets.
+                for field, maximum in (("contentType", 128), ("contentEncoding", 64)):
+                    value = (record[field] or "").partition(";")[0].strip().lower()
+                    record[field] = value if len(value) <= maximum and re.fullmatch(r"[a-z0-9.+_/-]+", value) else None
             if record["rangeResponse"]:
                 self.coverage_gaps.add("range-response")
             self._emit(record)
@@ -963,19 +1369,59 @@ class NoshHttpEvidence:
                     "locationDigest": sha256(location),
                 })
                 self.counts["redirects"] += 1
+            if self.debug and response.status_code != 101:
+                self.debug.finish(flow)
         except Exception as error:
             self._fatal(flow, f"HTTP response gate failed: {error}")
 
-    def error(self, _flow: Any) -> None:
+    def error(self, flow: Any) -> None:
+        if self.inspection:
+            try:
+                if getattr(flow, "request", None) and not flow.metadata.get("nosh_request_record"):
+                    self.request(flow)
+                if flow.response is not None and not flow.metadata.get("nosh_response_emitted"):
+                    self.response(flow)
+            finally:
+                self.bodies.pop((flow.id, "request"), None)
+                self.bodies.pop((flow.id, "response"), None)
         self.counts["errors"] += 1
         self.counts["incompleteBodies"] += 1
         self.coverage_gaps.update({"capture-error", "missing-response"})
+        if self.debug:
+            self.debug.finish(flow, interrupted=True)
 
     def websocket_start(self, flow: Any) -> None:
         self.counts["opaqueConnects"] += 1
         self.coverage_gaps.add("opaque-connect")
         if self.mode != "observe":
             flow.kill()
+
+    def websocket_message(self, flow: Any) -> None:
+        if self.debug:
+            self.debug.websocket_message(flow)
+        elif self.inspection:
+            flow.websocket.messages[:] = flow.websocket.messages[-1:]
+
+    def websocket_end(self, flow: Any) -> None:
+        if self.debug:
+            self.debug.finish(flow)
+
+    def tls_failed_client(self, data: Any) -> None:
+        self._debug_tls_failure(data, "client")
+
+    def tls_failed_server(self, data: Any) -> None:
+        self._debug_tls_failure(data, "server")
+
+    def _debug_tls_failure(self, data: Any, leg: str) -> None:
+        self.counts["errors"] += 1
+        self.coverage_gaps.add("capture-error")
+        if self.inspection:
+            self.coverage_gaps.add(f"{leg}-tls-failed")
+        if self.debug:
+            self.debug.issues.add(f"{leg}-tls-failed")
+            self.debug._log({"recordKind": "debug-tls-error", "leg": leg,
+                             "connection": self.debug._connection(data.conn),
+                             "error": str(getattr(data.conn, "error", "TLS failed"))})
 
     def _object_path(self, digest: str) -> Path:
         if not DIGEST.fullmatch(digest):
@@ -1117,6 +1563,13 @@ class NoshHttpEvidence:
 
     def done(self) -> None:
         try:
+            if self.inspection:
+                # On graceful shutdown mitmproxy may still have an open SSE or upload.
+                flows = {flow.id: flow for flow, _body in self.bodies.values()}
+                for flow in flows.values():
+                    self.error(flow)
+            if self.debug:
+                self.debug.done()
             self._write_capture_manifest()
             self._emit_stats(True)
         except Exception as error:

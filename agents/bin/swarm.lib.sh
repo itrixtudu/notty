@@ -452,16 +452,16 @@ swarm_render_prompt() {
     local root="$5"
 
     cat <<EOF
-Your MYID is ${agent}.
+Your operator-assigned display label is ${agent}. Your Collab identity comes from the issued credential.
 
 ${agent}: $(swarm_agent_role_summary "${agent}")
 
 Collaboration rules:
-- Use the collaboration system and check in to channel ${channel} with MYID=${agent}. Use ${channel}, not #${channel}.
+- Use the configured authenticated Collab MCP bridge and authorized channel ${channel}.
 - Read ${root}/AGENTS.md and follow its lock, intent, and coordination contract before editing files.
-- Use ${root}/collab.cjs and the collab MCP tools for shared coordination when useful.
+- Use the configured Collab MCP tools for coordination; do not create or search for credentials.
 - Keep filesystem locks authoritative. You may recommend impacted files, but do not claim to grant locks.
-- Runtime loop: set_nickname(MYID), set_status(busy) while working, set_status(idle) when pausing or done, then claim_pending() before waiting.
+- Sender identity is immutable. Set status busy during assigned work and idle when done; claim_pending() only after an explicit request or service nudge.
 - The current run id is ${run_id}.
 
 Request:
@@ -511,14 +511,6 @@ swarm_json_string() {
     printf '"%s"' "${value}"
 }
 
-swarm_claude_mcp_config() {
-    local mcp_url="$1"
-    local server_name="${2:-notty_collab_session}"
-
-    printf '{"mcpServers":{%s:{"type":"http","url":%s}}}' \
-        "$(swarm_json_string "${server_name}")" \
-        "$(swarm_json_string "${mcp_url}")"
-}
 
 swarm_agent_bootstrap_prompt() {
     local agent="$1"
@@ -534,7 +526,7 @@ swarm_agent_bootstrap_prompt() {
         permission_guidance=''
     fi
     cat <<PROMPT
-You are the ${role} agent for this tmux session. Use the configured collab MCP service, set your nickname to ${agent}, coordinate in ${channel}, set_status("busy") while working, set_status("idle") when waiting or done, then call claim_pending() whenever you become idle. Follow any returned next steps and report status in lobby. Do not ask for permission for routine local commands like date.
+You are the ${role} agent for this tmux session. Use the configured authenticated Collab MCP bridge. Your service-assigned principal is immutable. Coordinate in authorized channel ${channel}; set_status("busy") during assigned work and set_status("idle") when done. Use claim_pending() after an explicit request or service nudge. Do not ask for permission for routine local commands like date.
 ${barrier_guidance}
 ${permission_guidance}
 PROMPT
@@ -619,49 +611,6 @@ swarm_clear_tmux_auth_environment() {
     done
 }
 
-swarm_register_managed_agent() {
-    local root="$1"
-    local agent="$2"
-    local role="${3:-${agent}}"
-    local runtime="${4:-codex}"
-    local model="${5:-}"
-    local think="${6:-}"
-    local harness="${7:-}"
-    local backend="${8:-}"
-    local -a register_args
-    local -a register_environment=(env)
-
-    harness="${harness:-$(swarm_harness_for_runtime "${runtime}")}" || return 1
-    backend="${backend:-$(swarm_backend_for_runtime "${runtime}")}" || return 1
-    runtime="$(swarm_legacy_runtime_for "${harness}" "${backend}")" || return 1
-
-    register_args=(
-        add-agent
-        --agent "${agent}"
-        --target "${agent}"
-        --role "${role}"
-        --harness "${harness}"
-        --backend "${backend}"
-        --runtime "${runtime}"
-    )
-    if [[ -n "${model}" ]]; then
-        register_args+=(--model "${model}")
-    fi
-    if [[ -n "${think}" ]]; then
-        register_args+=(--think "${think}")
-    fi
-
-    swarm_append_auth_environment_unsets register_environment
-    if ! (
-        cd "${root}"
-        "${register_environment[@]}" node collab.cjs "${register_args[@]}" >/dev/null 2>&1
-    ); then
-        printf 'warning: unable to register managed agent %s\n' "${agent}" >&2
-        return 1
-    fi
-
-    return 0
-}
 
 swarm_tmux_session_exists() {
     local session_name="$1"
@@ -669,233 +618,26 @@ swarm_tmux_session_exists() {
 }
 
 swarm_launch_canonical_agent() {
-    local root="$1"
-    local agent="$2"
-    local role="$3"
-    local harness="${4,,}"
-    local backend="${5,,}"
-    local model="$6"
-    local think="$7"
-    local workdir="$8"
-    local channel="$9"
-    local mcp_url="${10}"
-    local mode="${11}"
-    local session_id="${12:-}"
-    local runtime
-    local runtime_bin
-    local node_bin="${SWARM_NODE_BIN:-node}"
-    local ollama_relay_path="${root}/lib/collab/ollama-codex-relay.cjs"
-    local -a command_parts
-    local -a ollama_codex_args
-    local -a tmux_environment
-    local ollama_catalog_config=""
-    local provider_arg
-    local bootstrap_prompt
-    local claude_mcp_config
-    local codex_probe_output
-
-    runtime="$(swarm_legacy_runtime_for "${harness}" "${backend}")" || return 1
-
-    case "${harness}/${backend}" in
-        codex/default)
-            runtime_bin="$(swarm_codex_bin "${root}")" || {
-                printf 'unable to locate codex binary\n' >&2
-                return 1
-            }
-            ;;
-        agy/default)
-            runtime_bin="$(swarm_agy_bin "${root}")" || {
-                printf 'unable to locate agy binary\n' >&2
-                return 1
-            }
-            ;;
-        claude/default)
-            runtime_bin="$(swarm_claude_bin "${root}")" || {
-                printf 'unable to locate claude binary\n' >&2
-                return 1
-            }
-            ;;
-        codex/ollama)
-            runtime_bin="$(swarm_codex_bin "${root}")" || {
-                printf 'unable to locate codex binary for Ollama backend\n' >&2
-                return 1
-            }
-            [[ -n "${model}" ]] || {
-                printf 'ollama agents require a model\n' >&2
-                return 1
-            }
-            if ! codex_probe_output="$("${runtime_bin}" --version 2>&1)"; then
-                printf 'codex is unavailable for Ollama backend: %s\n' \
-                    "${codex_probe_output:-version probe failed}" >&2
-                return 1
-            fi
-            ;;
-        *)
-            printf 'unsupported agent launch target: %s/%s\n' "${harness}" "${backend}" >&2
-            return 1
-            ;;
-    esac
-    think="$(swarm_normalize_think "${harness}" "${think}" "${backend}")" || return 1
-
-    if [[ "${mode}" == "resume" && -z "${session_id}" ]]; then
-        printf 'resume mode requires a session id\n' >&2
+    local root="$1" agent="$2" role="$3" harness="$4" backend="$5"
+    local model="$6" think="$7" workdir="$8" channel="$9"
+    local mode="${11}" session_id="${12:-}"
+    if [[ -z "${COLLAB_CREDENTIAL_FILE:-}" ]]; then
+        printf 'Managed agent launch requires a service operator credential. Use the authenticated Notty Collab UI; workload agent credentials cannot administer launches.\n' >&2
         return 1
     fi
-
-    if swarm_tmux_session_exists "${agent}"; then
-        printf 'tmux session already exists: %s\n' "${agent}" >&2
-        return 1
-    fi
-    if [[ "${backend}" == "ollama" ]]; then
-        if [[ ! -f "${ollama_relay_path}" ]]; then
-            printf 'unable to locate Ollama Codex relay: %s\n' "${ollama_relay_path}" >&2
-            return 1
-        fi
-        swarm_prepare_ollama_codex_args \
-            "${root}" "${model}" "${workdir}:${agent}" ollama_codex_args || return 1
-        for provider_arg in "${ollama_codex_args[@]}"; do
-            if [[ "${provider_arg}" == model_catalog_json=* ]]; then
-                ollama_catalog_config="${provider_arg}"
-                break
-            fi
-        done
-        if [[ -z "${ollama_catalog_config}" ]]; then
-            printf 'Ollama Codex provider helper returned no model catalog\n' >&2
-            return 1
-        fi
-    fi
-
-    command_parts=(env)
-    swarm_append_auth_environment_unsets command_parts
-    command_parts+=(
-        "MYID=${agent}"
-        "COLLAB_AGENT_ID=${agent}"
-        "COLLAB_CHANNEL=${channel}"
-        "COLLAB_MCP_URL=${mcp_url}"
-        "COLLAB_ROLE=${role}"
-        "COLLAB_HARNESS=${harness}"
-        "COLLAB_BACKEND=${backend}"
-        "COLLAB_RUNTIME=${runtime}"
-        "COLLAB_MODEL=${model}"
-        "COLLAB_THINK=${think}"
-    )
-    if [[ "${backend}" == "ollama" ]]; then
-        command_parts+=("${node_bin}" "${ollama_relay_path}" -- "${runtime_bin}")
+    local -a args=("${root}/collab.cjs")
+    if [[ "${mode}" == resume ]]; then
+        [[ -n "${session_id}" ]] || { printf 'resume requires a session id\n' >&2; return 1; }
+        args+=(resume-agent --session-id "${session_id}")
     else
-        command_parts+=("${runtime_bin}")
+        args+=(create-agent)
     fi
-
-    if [[ "${harness}" == "agy" ]]; then
-        if [[ "${mode}" == "resume" ]]; then
-            [[ -n "${session_id}" ]] || {
-                printf 'resume mode requires a session id\n' >&2
-                return 1
-            }
-            command_parts+=(--conversation "${session_id}")
-        fi
-        if [[ -n "${model}" ]]; then
-            command_parts+=(--model "${model}")
-        fi
-        if [[ -n "${think}" ]]; then
-            command_parts+=(--effort "${think}")
-        fi
-    elif [[ "${harness}" == "claude" ]]; then
-        if [[ -n "${model}" ]]; then
-            command_parts+=(--model "${model}")
-        fi
-        if [[ -n "${think}" ]]; then
-            command_parts+=(--effort "${think}")
-        fi
-        claude_mcp_config="$(swarm_claude_mcp_config "${mcp_url}")"
-        command_parts+=(--mcp-config "${claude_mcp_config}")
-    else
-        if [[ "${backend}" == "ollama" ]]; then
-            command_parts+=(
-                "${ollama_codex_args[@]}"
-                -c "mcp_servers.notty_collab_session.url=\"${mcp_url}\""
-            )
-        elif [[ -n "${model}" ]]; then
-            command_parts+=(-m "${model}")
-        fi
-        if [[ -n "${think}" ]]; then
-            command_parts+=(-c "model_reasoning_effort=\"${think}\"")
-        fi
-    fi
-
-    local unsandboxed=""
-    if [[ -v NOTTY_COLLAB_UNSANDBOXED ]]; then
-        unsandboxed="${NOTTY_COLLAB_UNSANDBOXED}"
-    elif [[ -v SWARM_UNSANDBOXED ]]; then
-        unsandboxed="${SWARM_UNSANDBOXED}"
-    elif [[ "${harness}" == "codex" ]]; then
-        unsandboxed="${DOCKER_CONTAINER:-}"
-    fi
-    unsandboxed="${unsandboxed,,}"
-    if [[ "${unsandboxed}" =~ ^(1|true|yes|on)$ ]]; then
-        if [[ "${harness}" == "agy" || "${harness}" == "claude" ]]; then
-            command_parts+=(--dangerously-skip-permissions)
-        else
-            command_parts+=(--dangerously-bypass-approvals-and-sandbox)
-        fi
-    else
-        if [[ "${harness}" == "agy" ]]; then
-            command_parts+=(--mode accept-edits --sandbox)
-        elif [[ "${harness}" == "claude" ]]; then
-            command_parts+=(--permission-mode acceptEdits)
-        else
-            command_parts+=(--sandbox workspace-write --ask-for-approval on-request)
-        fi
-    fi
-
-    if [[ "${harness}" == "codex" && "${mode}" == "resume" ]]; then
-        [[ -n "${session_id}" ]] || {
-            printf 'resume mode requires a session id\n' >&2
-            return 1
-        }
-        command_parts+=(resume "${session_id}")
-    fi
-
-    bootstrap_prompt="$(swarm_agent_bootstrap_prompt "${agent}" "${role}" "${channel}" "${mcp_url}")"
-    if [[ "${harness}" == "agy" ]]; then
-        command_parts+=(--prompt-interactive "${bootstrap_prompt}")
-    elif [[ "${harness}" == "claude" ]]; then
-        command_parts+=(--name "${agent}")
-        if [[ "${mode}" == "resume" ]]; then
-            [[ -n "${session_id}" ]] || {
-                printf 'resume mode requires a session id\n' >&2
-                return 1
-            }
-            command_parts+=(--resume "${session_id}")
-        else
-            command_parts+=("${bootstrap_prompt}")
-        fi
-    else
-        command_parts+=("${bootstrap_prompt}")
-    fi
-
-    tmux_environment=(env)
-    swarm_append_auth_environment_unsets tmux_environment
-    swarm_clear_tmux_auth_environment
-    if ! "${tmux_environment[@]}" tmux -u new-session -d -c "${workdir}" -s "${agent}" \
-        "$(swarm_shell_join "${command_parts[@]}")"; then
-        if [[ "${backend}" == "ollama" ]] && ! swarm_tmux_session_exists "${agent}"; then
-            swarm_remove_ollama_codex_catalog \
-                "${root}" "${ollama_catalog_config}" || true
-        fi
-        return 1
-    fi
-
-    sleep "${SWARM_STARTUP_PROBE_DELAY:-0.2}"
-    if ! swarm_tmux_session_exists "${agent}"; then
-        printf 'agent process exited during startup: %s (check %s arguments and configuration)\n' "${agent}" "${runtime}" >&2
-        return 1
-    fi
-
-    swarm_register_managed_agent \
-        "${root}" "${agent}" "${role}" "${runtime}" "${model}" "${think}" \
-        "${harness}" "${backend}" || true
-
-    return 0
+    args+=(--credential-file "${COLLAB_CREDENTIAL_FILE}" --workdir "${workdir}"
+        --agent "${agent}" --role "${role}" --harness "${harness}"
+        --backend "${backend}" --channel "${channel}")
+    [[ -z "${model}" ]] || args+=(--model "${model}")
+    [[ -z "${think}" ]] || args+=(--think "${think}")
+    "${SWARM_NODE_BIN:-node}" "${args[@]}"
 }
 
 swarm_launch_agent() {

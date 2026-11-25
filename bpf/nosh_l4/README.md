@@ -107,7 +107,7 @@ make loader
 `build/nosh_l4.skel.h` with `bpftool gen skeleton`. `make loader` embeds that
 skeleton in `build/nosh-l4-loader`, so no `.bpf.o` file is needed at runtime.
 `make install-loader` installs it under
-`/usr/local/libexec/nosh-guard/` by default; `PREFIX`, `DESTDIR`, and
+`/opt/notty/libexec/nosh-guard/` by default; `PREFIX`, `DESTDIR`, and
 `LOADER_INSTALL_DIR` are overridable.
 
 The command contract is:
@@ -183,11 +183,11 @@ For `adapters.json`, the intended mapping is also available as
   "name": "nosh-l4",
   "requiredModes": ["learn", "audit", "enforce"],
   "health": {
-    "command": "/usr/local/libexec/nosh-guard/nosh-l4-loader",
+    "command": "/opt/notty/libexec/nosh-guard/nosh-l4-loader",
     "args": ["health"]
   },
   "attach": {
-    "command": "/usr/local/libexec/nosh-guard/nosh-l4-loader",
+    "command": "/opt/notty/libexec/nosh-guard/nosh-l4-loader",
     "args": [
       "run",
       "--cgroup",

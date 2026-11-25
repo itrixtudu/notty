@@ -11,6 +11,8 @@ const test = require('node:test');
 
 const appRoot = path.resolve(__dirname, '..');
 const collabPath = path.join(appRoot, 'collab.cjs');
+const { provision } = require('./helpers/collab-auth.cjs');
+let fetch;
 const tmuxLookup = childProcess.spawnSync(
   '/bin/sh',
   ['-c', 'command -v tmux'],
@@ -242,7 +244,7 @@ function createHarness(root, socketName) {
 }
 
 test(
-  'HTTP-created codex, agy, and ollama agents receive no server auth or OTP secrets',
+  'HTTP-created codex and ollama fixture agents receive no server auth or OTP secrets',
   {
     skip: realTmux ? false : 'tmux is not installed',
     timeout: 45_000,
@@ -253,6 +255,9 @@ test(
     const harness = createHarness(root, socketName);
     const port = await reservePort();
     const baseUrl = `http://127.0.0.1:${port}`;
+    const auth = provision(root, harness.workspace, baseUrl);
+    fetch = auth.fetch;
+    Object.assign(harness.env, auth.env);
     let daemonOutput = '';
     const daemon = childProcess.spawn(process.execPath, [
       collabPath,
@@ -286,11 +291,6 @@ test(
           agent: 'hello-codex',
           runtime: 'codex',
           model: 'fake-codex',
-        },
-        {
-          agent: 'hello-agy',
-          runtime: 'agy',
-          model: 'Agy Test Model',
         },
         {
           agent: 'hello-ollama',
@@ -373,9 +373,8 @@ test(
         cases.map((entry) => entry.agent).sort(),
       );
       const managedPath = path.join(
-        harness.workspace,
+        auth.stateDir,
         'collab',
-        'intragent',
         'managed_agents.json',
       );
       const managedMetadata = fs.readFileSync(managedPath, 'utf8');
@@ -404,6 +403,7 @@ test(
       }
     } finally {
       await stopChild(daemon);
+      auth.store.close();
       childProcess.spawnSync(
         realTmux,
         ['-L', socketName, 'kill-server'],

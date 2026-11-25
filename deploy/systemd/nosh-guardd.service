@@ -31,6 +31,9 @@ PrivateTmp=true
 ProtectClock=true
 ProtectControlGroups=true
 ProtectHome=read-only
+# Optional Codex session monitor: a root-owned drop-in must set
+# NOSH_GUARD_CODEX_SESSIONS_ROOT and ReadWritePaths to that exact session tree.
+# Keep ProtectHome enabled; see @@NOSH_GUARD_PREFIX@@/share/doc/notty/nosh-sessions.md.
 ProtectHostname=true
 ProtectKernelLogs=true
 ProtectKernelModules=true

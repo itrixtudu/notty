@@ -72,10 +72,13 @@ test('GuardClient destroys a request that exceeds its bounded timeout', async ()
 
   await assert.rejects(
     client.listRuns(),
-    (error) =>
-      error.code === 'GUARD_REQUEST_TIMEOUT'
+    (error) => {
+      assert.match(error.diagnostic.why, /does not prove that the daemon stopped/);
+      assert.match(error.diagnostic.next_steps[0], /nosh-guard runs/);
+      return error.code === 'GUARD_REQUEST_TIMEOUT'
       && error.timeoutMs === 20
-      && /GET \/v1\/runs.*20ms/.test(error.message),
+      && /GET \/v1\/runs.*20ms/.test(error.message);
+    },
   );
   assert.equal(requestHandle.destroyed, true);
   assert.throws(

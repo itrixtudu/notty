@@ -55,7 +55,7 @@ test('development origins reject schemes, ports, paths, and wildcards', () => {
 
 test('managed review pages are explicitly no-store', async () => {
   const rules = await loadConfig().headers();
-  assert.deepEqual(rules, ['/policy-review', '/tool-review', '/setup'].map(source => ({
+  assert.deepEqual(rules, ['/policy-review', '/tool-review'].map(source => ({
     source,
     headers: [
       { key: 'Cache-Control', value: 'no-store' },

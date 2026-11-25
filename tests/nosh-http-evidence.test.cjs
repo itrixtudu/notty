@@ -691,6 +691,13 @@ test('managed mitmproxy boundary is pinned, syntactically valid, and self-tests 
   assert.doesNotMatch(addonSource, /flow\.response = response\s*$/m);
 });
 
+test('debug capture preserves streaming and reports bounded private recording loss', () => {
+  const result = spawnSync('python3', [
+    path.join(appRoot, 'tests/nosh-mitmproxy-debug.test.py'),
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('HTTP evidence and content manifests publish strict standalone schemas', () => {
   for (const filename of [
     'http-exchange-evidence.schema.json',

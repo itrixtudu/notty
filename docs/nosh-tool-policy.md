@@ -7,12 +7,15 @@ executable allow rules.
 
 ## Review and apply
 
-From `nosh init`, use **More… → Manage Policies → Dev Tools** for the same
-Docker-backed React editor. Select a discovered workspace-scoped report or load
-another report directory. Initialize history explicitly when no report exists.
-After saving in the browser, Verify status, Validate, and Apply from the hub;
-the wizard confirms the exact digest and checks installed status. Opening the
-editor is not approval, and existing containers are not recreated.
+From `nosh setup`, open **Agent activity & files** to reach **Agent activity &
+filesystem policy**. Use **Collect agent history**, **Review agent activity**,
+**Check filesystem policy**, **Apply filesystem policy**, and **Filesystem policy
+status** for the collection, review, check, apply, and status workflows. These
+labels distinguish recorded requests from the filesystem policy that Nosh can
+apply. Recorded calls are informational: their review does not implement agent
+allow/ask/deny controls or automatically accept future requests. **Tools** in
+**Images & features** means installed software; the disabled **Executables**
+control (accessible name **Executable enforcement**) does not enforce commands.
 
 1. Run `nosh tools init`. Choose this Git checkout, this directory and its
    subdirectories, or all recorded history. All choices include all recorded
@@ -20,10 +23,10 @@ editor is not approval, and existing containers are not recreated.
    the review UI. For batch use, specify `--scope repo|directory|all --no-prompt`.
    Historical requests are never executed.
 2. Reopen on the host with `nosh tools review --review /absolute/report/path`.
-   Docker is required. The launcher remembers a compatible local managed UI
-   image, or offers to build a missing/outdated image in Docker before opening
-   the saved report. Add `--build-ui` to allow this build without a prompt;
-   no rescan or manual image-ID export is needed.
+   Docker and an already-provided [setup image](nosh-setup.md) are required.
+   The launcher registers the saved audit in the same localhost setup service;
+   it does not rebuild the UI or rescan history. Reopen a review from
+   **Agent activity & files** to continue its saved draft.
    Classify grouped tool activity as **Expected**, **Investigate**, or
    **Unreviewed**, complete the reviewer name and acknowledgement,
    then **Save reviewed proposal**.
@@ -47,13 +50,10 @@ The digest binds the exact environment file to its audit snapshot, completed
 proposal, and workspace. Root-owned revisions and the atomic active pointer live
 in `/var/lib/nosh-tool-policies`, outside the workspace.
 
-The existing wizard is **`nosh init`**, not `start.sh`. Its advanced menu adds
-9 Review tools, 10 Check tool policy, 11 Apply tool policy, and 12 Tool policy
-status, plus 13 Initialize tool history. Named steps are `tools-init`,
-`tools-review`, `tools-check`, `tools-apply`, and `tools-status`; `--review` and `--policy-digest` can supply their inputs. Guided
-network setup offers initialization after network activation when no saved report
-was supplied, or review of the supplied report otherwise. Network review,
-signing, and activation remain separate.
+Setup keeps filesystem-policy review and application separate from network
+review, signing, and activation. Select the saved report and exact reviewed
+digest before **Apply filesystem policy**. Collecting history and saving a
+review do not activate either policy.
 
 ## Start and change modes
 
@@ -251,7 +251,7 @@ complete live bypass acceptance suite remain unfinished.
 For development on a Linux Docker/AppArmor host, build the isolated probe image:
 
 ```sh
-docker build -f Dockerfile.command-probe -t nosh-command-probe .
+docker build -f docker/Dockerfile.command-probe -t nosh-command-probe .
 docker image inspect --format '{{.Id}}' nosh-command-probe
 sudo node scripts/command-runner-host-probe.mjs sha256:EXACT_IMAGE_ID
 ```

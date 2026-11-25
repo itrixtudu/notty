@@ -749,6 +749,19 @@ test('nosh-egress evidence requires one last monotonic loss-free stats record', 
   });
   assert.equal(clean.manifest.complete, true);
   assert.equal(clean.manifest.ebpfEgressEvaluation.eligible, true);
+  assert.equal(clean.manifest.trainingEligible, true);
+  for (const captureIdentity of [
+    { httpCapture: { provider: 'mitmproxy', policyEligible: false } },
+    { httpCaptureSession: { stopped: true } },
+  ]) {
+    const diagnostic = await finalizeRunEvidence({ ...runFor(cleanCounters), ...captureIdentity }, {
+      stateDir: root,
+    });
+    assert.equal(diagnostic.manifest.complete, true);
+    assert.equal(diagnostic.manifest.ebpfEgressEvaluation.eligible, true);
+    assert.equal(diagnostic.manifest.trainingEligible, false);
+    assert.equal(diagnostic.manifest.evidenceUse, 'diagnostic-only');
+  }
 
   for (const observed of [
     {
@@ -1482,6 +1495,8 @@ test('scoped async quarantine removes the runner before detaching pinned eBPF st
     },
   };
   service.hostProfiles = {};
+  // This fixture exercises quarantine ordering without starting an audit server.
+  service.closeAuditCapability = async () => {};
 
   const quarantined = await service.quarantineRun({
     runId: 'scoped-quarantine-run',

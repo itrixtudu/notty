@@ -95,7 +95,7 @@ test('privileged Guard path follows exact, prefix, config, receipt, default prec
     env: {},
     home: path.join(directory, 'missing-home'),
     receiptPath: path.join(directory, 'missing-receipt'),
-  }), '/usr/local/bin/nosh-guard');
+  }), '/opt/notty/bin/nosh-guard');
 });
 
 test('user paths config is strict data with protected metadata', async (t) => {
@@ -144,7 +144,7 @@ test('missing privileged helper fails with setup guidance before Docker prefligh
       throw new Error('Docker preflight should not run');
     },
     reportProgress() {},
-  }), /run the checkout's \.\/scripts\/setup-nosh\.sh/);
+  }), /run the checkout's \.\/scripts\/nosh\.sh install/);
   assert.equal(dockerCalled, false);
 });
 

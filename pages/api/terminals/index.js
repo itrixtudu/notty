@@ -1,6 +1,7 @@
 import {
   listTerminals,
-  spawnTerminal
+  spawnTerminal,
+  waitForTerminalAudit
 } from '../../../lib/terminalManager.js';
 import { getHttpProtocol, getRequestIpInfo, withLogContext } from '../../../lib/terminalLogging.js';
 import {
@@ -25,7 +26,7 @@ function withHttpContext(req, route, fn) {
   );
 }
 
-export default function handler(req, res) {
+export default async function handler(req, res) {
   if (isTerminalLockdownEnabled()) {
     sendTerminalLockdownResponse(res);
     return;
@@ -49,13 +50,14 @@ export default function handler(req, res) {
       return;
     }
     try {
-      withHttpContext(req, 'POST /api/terminals', () => {
+      await withHttpContext(req, 'POST /api/terminals', async () => {
         const options = { ...(req.body || {}) };
         // Default to 'xterm' for web/websocket connections
         if (!options.terminalType) {
           options.terminalType = 'xterm';
         }
         const session = spawnTerminal(options);
+        await waitForTerminalAudit(session.terminal_uuid);
         res.status(201).json({ session });
       });
     } catch (error) {

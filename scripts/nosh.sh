@@ -18,32 +18,217 @@ resolve_script_dir() {
 
 SCRIPT_DIR="$(resolve_script_dir)"
 REPO_ROOT="$(cd -P "$SCRIPT_DIR/.." && pwd)"
+report_launch_failure() {
+  if command -v python3 >/dev/null 2>&1 && [[ -f "$REPO_ROOT/scripts/nosh-diagnostic.py" ]]; then
+    if python3 -I -S "$REPO_ROOT/scripts/nosh-diagnostic.py" "$*"; then
+      return 0
+    fi
+  fi
+  # Keep early launcher errors useful even when Python itself is unavailable.
+  printf 'Stopped: launch\n  Found: %s\n' "$*" >&2
+  printf '%s\n' \
+    '  Why: The selected launch cannot pass this check. Further cause has not been established.' \
+    '  Next: Resolve the condition above. Run nosh status --no-prompt in this workspace to inspect configuration, or nosh --help to check command options.' \
+    '  Expected: The reported condition is resolved; retry the same command to continue its checks.' >&2
+}
+if [[ -t 0 && -t 1 && "${NOSH_TERMINAL_GUARD_PID:-}" != "$PPID" ]]; then
+  exec python3 -I -S "$SCRIPT_DIR/nosh-terminal-session.py" bash "$SCRIPT_DIR/nosh.sh" "$@"
+fi
+if [[ -f "$SCRIPT_DIR/nosh-source.sh" ]]; then
+  source "$SCRIPT_DIR/nosh-source.sh"
+  nosh_select_source "$REPO_ROOT" "$@"
+  if [[ "$NOSH_HOME" != "$REPO_ROOT" ]]; then
+    exec bash "$NOSH_HOME/scripts/nosh.sh" "$@"
+  fi
+fi
+if [[ "${1:-}" == cache ]]; then
+  shift
+  exec python3 -I -S "$SCRIPT_DIR/nosh-cache.py" "$@"
+fi
 BACKEND=""
 while [[ "${1:-}" == --docker || "${1:-}" == --qemu || "${1:-}" == --bwrap ]]; do
   if [[ -n "$BACKEND" && "$BACKEND" != "${1#--}" ]]; then
-    printf '%s\n' 'nosh: conflicting backend selectors; choose --docker, --qemu, or --bwrap' >&2
+    report_launch_failure 'conflicting backend selectors; choose one of --docker, --qemu, or --bwrap.'
     exit 2
   fi
   BACKEND="${1#--}"
   shift
 done
+if [[ "${1:-}" == sync ]]; then
+  if [[ -n "$BACKEND" ]]; then
+    report_launch_failure 'sync transfers host Codex sessions over SSH; omit the runtime backend selector.'
+    exit 2
+  fi
+  shift
+  exec bash "$SCRIPT_DIR/sync-codex-sessions.sh" "$@"
+fi
+if [[ "${1:-}" == image ]]; then
+  if [[ -n "$BACKEND" ]]; then
+    report_launch_failure 'image builds select their backend in BUILD setup; omit the runtime backend selector.'
+    exit 2
+  fi
+  shift
+  exec python3 -I -S "$SCRIPT_DIR/nosh-image.py" "$@"
+fi
+if [[ "${1:-}" == reinstall ]]; then
+  if [[ -n "$BACKEND" ]]; then
+    report_launch_failure 'reinstall manages the host installation and selected workspace; omit the runtime backend selector.'
+    exit 2
+  fi
+  shift
+  exec python3 -I -S "$SCRIPT_DIR/nosh-reinstall.py" "$@"
+fi
+if [[ "${1:-}" == refresh ]]; then
+  if [[ -n "$BACKEND" ]]; then
+    report_launch_failure 'refresh manages the host installation and selected workspace; omit the runtime backend selector.'
+    exit 2
+  fi
+  shift
+  if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
+    exec python3 -I -S "$SCRIPT_DIR/nosh-refresh.py" "$@"
+  fi
+  if [[ "${1:-}" == installation ]]; then
+    shift
+    exec python3 -I -S "$SCRIPT_DIR/nosh-refresh.py" "$@"
+  fi
+  report_launch_failure 'Codex uses the live host profile. Use nosh refresh installation for reinstall workflows.'
+  exit 2
+fi
+if [[ -z "$BACKEND" && "${1:-}" == audit ]]; then
+  audit_workdir="$PWD"
+  audit_arguments=("$@")
+  for ((audit_index = 1; audit_index < ${#audit_arguments[@]}; audit_index++)); do
+    case "${audit_arguments[$audit_index]}" in
+      --workdir)
+        if ((audit_index + 1 >= ${#audit_arguments[@]})); then
+          report_launch_failure '--workdir requires a value; supply the workspace directory after --workdir.'
+          exit 2
+        fi
+        audit_index=$((audit_index + 1))
+        audit_workdir="${audit_arguments[$audit_index]}"
+        ;;
+      --workdir=*)
+        audit_workdir="${audit_arguments[$audit_index]#--workdir=}"
+        ;;
+    esac
+  done
+  audit_project="$audit_workdir/.nosh/project.json"
+  if [[ -e "$audit_project" || -L "$audit_project" ]]; then
+    audit_backend="$(python3 -I -S -c '
+import json, sys
+sys.path.insert(0, sys.argv[2] + "/lib")
+from nosh.schema_changes import mismatch
+with open(sys.argv[1], encoding="utf-8") as stream:
+    document = json.load(stream)
+version = document.get("schemaVersion") if isinstance(document, dict) else None
+if type(version) is not int or version != 1:
+    raise SystemExit(str(mismatch("NoshProject", version, 1, path=sys.argv[1])))
+environments = document.get("environments") if isinstance(document, dict) else None
+if (not isinstance(document, dict) or document.get("kind") != "NoshProject"
+        or document.get("schemaVersion") != 1
+        or not isinstance(environments, list) or not environments
+        or any(item not in ("docker", "qemu") for item in environments)
+        or len(set(environments)) != len(environments)):
+    raise SystemExit("invalid .nosh/project.json execution environments")
+print("qemu" if environments == ["qemu"] else "docker")
+' "$audit_project" "$REPO_ROOT")" || exit 2
+    if [[ "$audit_backend" == qemu ]]; then
+      BACKEND=qemu
+    fi
+  fi
+fi
 case "${BACKEND:-docker}" in
   qemu)
     exec bash "$SCRIPT_DIR/nosh-qemu.sh" "$@"
     ;;
   bwrap)
-    printf '%s\n' 'nosh: --bwrap is not implemented' >&2
+    report_launch_failure '--bwrap is not implemented; select --docker or a configured --qemu backend.'
     exit 2
     ;;
 esac
 LAUNCH_ARGUMENTS=("$@")
-if [[ "${1:-}" == config ]]; then
-  shift
-  exec python3 -I -S "$REPO_ROOT/scripts/nosh-config.py" "$@"
+# The default entrypoint uses the same saved DEV workload as Setup's Start.
+# Explicit legacy options retain their own parser; setup actions never fall back
+# to that parser when validation, binding, or a managed launch fails.
+setup_start_arguments=("$@")
+if [[ "${setup_start_arguments[0]:-}" == start || "${setup_start_arguments[0]:-}" == attach ]]; then
+  setup_start_arguments=("${setup_start_arguments[@]:1}")
 fi
-if [[ "${1:-}" == init ]]; then
+setup_start_workdir="$PWD"
+setup_start_selected=true
+setup_session_options=()
+if [[ "${LAUNCH_ARGUMENTS[0]:-}" == attach ]]; then
+  setup_session_options+=(--attach-only)
+fi
+for ((setup_index = 0; setup_index < ${#setup_start_arguments[@]}; setup_index++)); do
+  case "${setup_start_arguments[$setup_index]}" in
+    --shell) setup_session_options+=(--shell) ;;
+    --http-inspection|--inspection-failure-mode)
+      setup_option="${setup_start_arguments[$setup_index]}"
+      setup_index=$((setup_index + 1))
+      if ((setup_index >= ${#setup_start_arguments[@]})); then
+        report_launch_failure "$setup_option requires a value"
+        exit 2
+      fi
+      setup_session_options+=("$setup_option" "${setup_start_arguments[$setup_index]}")
+      ;;
+    --http-inspection=*|--inspection-failure-mode=*) setup_session_options+=("${setup_start_arguments[$setup_index]}") ;;
+    --workdir)
+      setup_index=$((setup_index + 1))
+      if ((setup_index >= ${#setup_start_arguments[@]})); then
+        report_launch_failure '--workdir requires a value; supply the workspace directory after --workdir.'
+        exit 2
+      fi
+      setup_start_workdir="${setup_start_arguments[$setup_index]}"
+      ;;
+    --workdir=*) setup_start_workdir="${setup_start_arguments[$setup_index]#--workdir=}" ;;
+    *) setup_start_selected=false; break ;;
+  esac
+done
+if [[ "$setup_start_selected" == true && ( -e "$setup_start_workdir/.nosh/setup.json" || -L "$setup_start_workdir/.nosh/setup.json" ) ]]; then
+  selected_image=$(python3 -I -S -c 'import sys; sys.path.insert(0, sys.argv[1]+"/lib"); from nosh.setup import model, defaults; d=model.load_document(sys.argv[2], create=False); print(defaults.image_selection(d["workloads"]["dev"], d.get("imageGraph"))["reference"])' "$REPO_ROOT" "$setup_start_workdir") || exit 2
+  if [[ -n "$selected_image" || "${LAUNCH_ARGUMENTS[0]:-}" == attach ]]; then
+    exec python3 -I -S "$REPO_ROOT/scripts/nosh-setup.py" start dev --workdir "$setup_start_workdir" "${setup_session_options[@]}"
+  fi
+fi
+if [[ "$setup_start_selected" == true && "${LAUNCH_ARGUMENTS[0]:-}" != attach ]]; then
+  global_image=$(python3 -I -S -c 'import sys; sys.path.insert(0, sys.argv[1]+"/lib"); from nosh.setup.defaults import load; print(load().get("devImage", ""))' "$REPO_ROOT") || exit 2
+  if [[ -n "$global_image" ]]; then
+    exec python3 -I -S "$REPO_ROOT/scripts/nosh-setup.py" start dev --workdir "$setup_start_workdir" "${setup_session_options[@]}"
+  fi
+  if [[ -t 0 && -t 1 ]]; then
+    exec python3 -I -S "$REPO_ROOT/scripts/nosh-setup.py" --workdir "$setup_start_workdir"
+  fi
+  printf 'No DEV image selected. Run: nosh setup --workdir %q\n' "$setup_start_workdir" >&2
+  exit 2
+fi
+if [[ "${1:-}" == setup ]]; then
   shift
-  exec bash "$REPO_ROOT/scripts/nosh-init.sh" "$@"
+  exec python3 -I -S "$REPO_ROOT/scripts/nosh-setup.py" "$@"
+fi
+if [[ "${1:-}" == install ]]; then
+  shift
+  exec python3 -I -S "$REPO_ROOT/scripts/nosh-install.py" "$@"
+fi
+if [[ "${1:-}" == status ]]; then
+  shift
+  exec python3 -I -S "$REPO_ROOT/scripts/nosh-status.py" "$@"
+fi
+if [[ "${1:-}" == detail ]]; then
+  shift
+  exec python3 -I -S "$REPO_ROOT/scripts/nosh-detail.py" "$@"
+fi
+if [[ "${1:-}" == auth && " $* " != *" --secure "* ]]; then
+  shift
+  exec python3 -I -S "$REPO_ROOT/scripts/nosh-pair.py" auth "$@"
+fi
+if [[ "${1:-}" == collab && "${2:-}" == bridge ]]; then
+  shift 2
+  exec python3 -I -S "$REPO_ROOT/scripts/nosh-pair.py" bridge "$@"
+fi
+if [[ "${1:-}" == config || "${1:-}" == init ]]; then
+  report_launch_failure "$1 was removed; use nosh setup for configuration or nosh install for host installation."
+  exit 2
 fi
 if [[ "${1:-}" == uninstall ]]; then
   shift
@@ -81,77 +266,101 @@ Advanced options:
   --security-mode MODE     Container security: legacy (default), learn, audit, or enforce
   --security-profile-dir PATH
                           Candidate directory for audit or approved directory for enforce
+  --service-profile-dir PATH
+                          Companion service candidate for full-runtime audit
   --publish [HOST:]PORT    Publish container port 3000 (legacy mode only)
   -P [HOST:]PORT           Short form for --publish
   --network NETWORK        Docker network, e.g. none (legacy mode only)
   --tool-mode MODE         Applied environment: read-only (default) or implementation
   --allow-mcp-tool NAME    Restrict Notty MCP to NAME; repeat to allow more tools
   --codex-home PATH        Custom host Codex home
-  --agent-skills ro|rw     Codex skills access (explicit controls default to ro)
-  --agent-settings ro|rw   Codex settings access
-  --agent-plugins ro|rw    Codex plugins access
+  --agent-skills ro|rw     External agent skills access (default ro)
+  --agent-settings rw      Codex settings are shared read/write
+  --agent-plugins rw       Codex plugins are shared read/write
   --agent-baseline FILE@sha256:DIGEST  Pinned dev baseline, net learn only
   --config PATH            Load an additional Notty config.json layer
 
 Development options:
   --workload dev|run       Workload (default: dev)
-  --agents auto|none|NAMES  Dev homes: codex,claude,gemini (default: auto)
+  --agents auto|none|NAMES  Dev homes: codex,claude,gemini,antigravity (default: auto)
   -p, --profile NAMES      Comma-separated profiles, e.g. codex,durdraw,zig,arduino
   --profile-list           List available profiles and exit
   --collab                 Enable the Collab UI, APIs, and supervisor
   --resume                 Enable Collab and bundled service; run Codex resume
                            (bypass flag only when no tool environment policy is active)
+  --shell                  Open Bash for this DEV session, ignoring default commands
   --no-collab              Disable Collab even when enabled elsewhere
   --start-app              Start bundled /app Notty service without prompting
   --no-start-app           Keep container alive without starting bundled /app service
 
 Everyday options:
   --image IMAGE            Docker image (default: nosh)
-  --name NAME              Override name (default: nosh-<workdir-basename>)
+  --name NAME              Override name (default: <workdir-basename>)
   --workdir PATH           Workdir to mount and enter (default: cwd)
   --persist                Keep container after the primary shell exits
   --detach                 Start without attaching a shell (implies --persist)
+  --http-inspection MODE   Runtime inspector: none, mitmproxy or burp
+  --inspection-failure-mode MODE  best-effort continues after loss; required stops
   --dry-run                Print Docker or guard commands instead of running them
   -h, --help               Show help
 
+After nosh setup, nosh and nosh start launch the saved DEV image, command, mode,
+and agent state. --workdir PATH selects another project. Setup's Start DEV button
+uses the same workload. Use nosh setup start run for the RUN workload.
+Set your personal DEV command in nosh setup > Personal defaults.
+Project commands override it. --shell opens Bash for one session.
+Unmanaged setup workloads open a new session in an existing matching container,
+starting it if stopped. Existing containers retain their current configuration.
+
+Without project setup, or with explicit legacy launch options, Start attaches
+to an existing running project container first. For new legacy launches,
+interactive start offers an existing policy, profiling a new run, or running
+without policy, in that order. Each prompt defaults to Yes.
+Guard verifies activation before use. --security-mode legacy skips these prompts.
+
 Commands:
+  sync       Pull or push Codex sessions over SSH after confirmation (default: pull)
+  image      Build project OCI/Docker archives using rootless BuildKit or QEMU
+  status     Check launcher setup and Guard readiness; show setup guidance
+  detail     Show verified service identity, endpoints, and credential status (no secret values)
+  install    Install Nosh Guard and user symlinks (developer host bootstrap)
+  reinstall  Rebuild and reinstall with fresh Nosh state and workspace settings
+             Removes all verified Nosh containers across projects; see reinstall --help
+  refresh installation    Review installation cleanup and reinstall
+  cache      Fetch, inspect, or prune tool bundles; select prefer-cache or cache-only
   completion Generate shell completion (currently: completion bash)
   set-login-password
              Set the container user's Unix password interactively for vlock
   auth reset Invalidate OAuth clients, grants, tokens, and spawn OTPs for this workspace
   auth otp   Mint a single-use spawn OTP for this workspace and show it once
+  auth basic rotate
+             Rotate the service HTTP password and show the new value once
+  collab bridge
+             Connect an external MCP client over the authenticated stdio bridge
   gateway    Issue short-lived signed deployment grants
   policy     Project accepted semantic-graph decisions into target policy
   review     Build, inspect, and serve semantic policy-review graphs
   build      Profile Docker builds and inspect build-profile state
   net        Learn, audit, approve, enforce, or inspect a workspace network profile
+  audit      Inspect, follow, verify, or export the append-only project audit ledger
   tools      Initialize tool history; review, check, apply, inspect, or roll back policy
-  init       Configure the workspace image, network, and tool environment policy
   uninstall  Remove verified user setup, then optionally remove Guard
-  config     Open repository setup, refresh status, export settings, or capture in CI
+  setup      Configure and run dev, build, and run workloads
   rm         Remove the project container
   recreate   Remove and start a fresh project container
   stop       Stop the project container
   attach     Attach to an existing project container
-  start      Start or attach to the project container (default)
+  start      Launch the saved DEV workload (default)
 
-Start attaches to an existing running project container first. For new launches,
-interactive start offers an existing policy, profiling a new run, or running
-without policy, in that order. Each prompt defaults to Yes.
-Guard verifies activation before use. --security-mode legacy skips these prompts.
-
-Backends (choose one; place it before the command and options):
-  --bwrap                 Not implemented yet
-  --qemu                  Use the persistent QEMU launcher
-                          See nosh --qemu --help for its commands and options
-  --docker                Use Docker (default when no backend is specified)
-
-Examples:
-  nosh --qemu             Start or attach using QEMU
-  nosh --docker           Start or attach using Docker
+Examples and backends:
+  Choose one backend; place it before the command and options.
+  nosh --qemu             Start or attach using the persistent QEMU launcher
+                         See nosh --qemu --help for its commands and options
+  nosh --docker           Start or attach using Docker (default backend)
+  nosh --bwrap            Not implemented yet
   nosh --detach           Start without attaching a shell
   nosh attach             Attach to an existing project container
-  nosh                    Start or attach to the project container
+  nosh                    Launch this project's saved DEV workload
 
 Usage: nosh [--docker|--qemu|--bwrap] [command] [options]
 EOF
@@ -201,6 +410,7 @@ Options:
   --build-arg KEY=VALUE    Pass a build argument; may be repeated
   --cache-mode MODE        compare (default), cold, or warm
   --depth DEPTH            balanced (default), policy, or deep
+  --http-capture MODE      none (default), mitmproxy, or burp
   --push                    Push the build result instead of loading it locally
   --output DESTINATION     Select an explicit Buildx output; may be repeated
   --no-load                 Do not load the successful image into local Docker
@@ -254,7 +464,7 @@ Options:
   --push                    Push the build result instead of loading it locally
   --output DESTINATION     Select an explicit Buildx output; may be repeated
   --no-load                 Do not load the successful image into local Docker
-  --http-capture MODE       none (default) or mitmproxy
+  --http-capture MODE       none (default), mitmproxy, or burp
   --json                    Print the redacted portable result
   --private-json            Print the full private result (sensitive)
   --dry-run                 Print the delegated nosh-guard command
@@ -293,12 +503,12 @@ Commands:
 
 Launch options (learn, audit, and enforce):
   --workload dev|run       Workload (default: dev)
-  --agents auto|none|NAMES  Dev homes: codex,claude,gemini (default: auto)
+  --agents auto|none|NAMES  Dev homes: codex,claude,gemini,antigravity (default: auto)
   --tool-mode MODE         Applied environment: read-only (default) or implementation
   --codex-home PATH        Custom host Codex home
-  --agent-skills ro|rw     Codex skills access (explicit controls default to ro)
-  --agent-settings ro|rw   Codex settings access
-  --agent-plugins ro|rw    Codex plugins access
+  --agent-skills ro|rw     External agent skills access (default ro)
+  --agent-settings rw      Codex settings are shared read/write
+  --agent-plugins rw       Codex plugins are shared read/write
   --agent-baseline FILE@sha256:DIGEST  Pinned dev baseline, net learn only
   -p, --profile NAMES      Comma-separated launcher profiles
   --collab                 Enable Collab
@@ -310,6 +520,9 @@ Launch options (learn, audit, and enforce):
   --resolver IP            Explicit runtime resolver; repeatable and saved
   --start-app              Start the bundled /app Notty service
   --no-start-app           Do not start the bundled /app Notty service
+  --services NAMES         Isolated companion: collab,notty-mcp (comma separated)
+  --service-image IMAGE    Trusted local companion image (default: nosh-service:latest)
+  --service-pair FILE      Exact paired launch policy for advanced reviewed launches
 
 Workflow options:
   --duration SECONDS      With net learn, observe headlessly for 1..86400
@@ -322,6 +535,7 @@ Workflow options:
                            hashes, and timing; with status, emit the receipt
   --repair                 Repair the user-visible status mirror
   --dry-run                Print the delegated nosh-guard command
+  --http-capture MODE      With learn: none (default), mitmproxy, or burp
   --no-review              With learn, do not open Policy Review after capture
   -h, --help               Show help
 
@@ -341,7 +555,7 @@ EOF
 }
 
 die() {
-  printf 'nosh: %s\n' "$*" >&2
+  report_launch_failure "$*"
   exit 1
 }
 
@@ -414,8 +628,20 @@ validate_net_options() {
     && "$NET_COMMAND" != "enforce" ]]; then
     die "--revision is supported only by nosh net approve and nosh net enforce"
   fi
+  if [[ -n "$NET_HTTP_CAPTURE" && "$NET_COMMAND" != "learn" ]]; then
+    die "--http-capture is supported only by nosh net learn"
+  fi
   if [[ -n "$NET_DURATION" && "$NET_COMMAND" != "learn" ]]; then
     die "--duration is supported only by nosh net learn"
+  fi
+  if [[ -n "$NET_EXPECTED_DEPLOYMENT" && "$NET_COMMAND" != "enforce" ]]; then
+    die '--expected-deployment is supported only by net enforce'
+  fi
+  if [[ -n "$NET_INPUT" && "$NET_COMMAND" != "learn" ]]; then
+    die '--net-input is supported only by net learn'
+  fi
+  if [[ -n "$NET_EXPECTED_INPUT_DIGEST" && "$NET_COMMAND" != "audit" && "$NET_COMMAND" != "enforce" ]]; then
+    die '--expected-net-input-digest is supported only by net audit/enforce'
   fi
   if [[ -n "$NET_REVIEWER" && "$NET_COMMAND" != "approve" ]]; then
     die "--reviewer is supported only by nosh net approve"
@@ -1146,7 +1372,7 @@ docker_quiet() {
   if [[ "$DRY_RUN" == "true" ]]; then
     redact_command_environment docker "$@"
   else
-    docker "$@" >/dev/null
+    docker_action "$@" >/dev/null
   fi
 }
 
@@ -1154,7 +1380,7 @@ docker_cmd() {
   if [[ "$DRY_RUN" == "true" ]]; then
     print_command docker "$@"
   else
-    docker "$@"
+    docker_action "$@"
   fi
 }
 
@@ -1163,7 +1389,16 @@ docker_status() {
     print_command docker "$@"
     return 0
   fi
-  docker "$@"
+  docker_action "$@"
+}
+
+docker_action() {
+  local status=0
+  docker "$@" || status=$?
+  if ((status != 0)); then
+    report_launch_failure "Docker ${1:-operation} returned exit status $status. The cause and final container state have not been established. Inspect its output above, then run docker info and docker ps -a before retrying."
+  fi
+  return "$status"
 }
 
 ensure_local_image() {
@@ -1193,6 +1428,12 @@ ensure_local_image() {
   [[ "$image" != *@* && "$image_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || return 0
   for context in "$WORKDIR" "$REPO_ROOT"; do
     dockerfile="$context/Dockerfile.$image_name"
+    if [[ "$context" == "$REPO_ROOT" || ! -f "$dockerfile" ]]; then
+      dockerfile="$context/docker/Dockerfile.$image_name"
+    fi
+    if [[ "$image_name" == nosh-dev && "$context" == "$REPO_ROOT" ]]; then
+      dockerfile="$REPO_ROOT/docker/Dockerfile.nosh"
+    fi
     [[ -f "$dockerfile" ]] || continue
 
     if [[ "$image_exists" == true ]]; then
@@ -1209,7 +1450,7 @@ ensure_local_image() {
     fi
 
     # Our derived images may use either FROM nosh or ARG NOSH_IMAGE=nosh:latest.
-    if [[ "$image_name" != nosh ]] && rg -qi \
+    if [[ "$image_name" != nosh && "$image_name" != nosh-dev ]] && rg -qi \
       '^[[:space:]]*(FROM[[:space:]]+nosh(:latest)?([[:space:]]|$)|ARG[[:space:]]+NOSH_IMAGE=nosh(:latest)?[[:space:]]*$)' "$dockerfile"; then
       ensure_local_image nosh false || return $?
       if [[ "$DRY_RUN" != true ]]; then
@@ -1220,7 +1461,7 @@ ensure_local_image() {
     build_args=(build --file "$dockerfile" --tag "$image"
       --build-arg "USERNAME=$username" --build-arg "USER_UID=$user_uid"
       --build-arg "USER_GID=$user_gid")
-    if [[ "$image_name" == nosh && "$context" == "$REPO_ROOT" ]]; then
+    if [[ ( "$image_name" == nosh || "$image_name" == nosh-dev ) && "$context" == "$REPO_ROOT" ]]; then
       build_args+=(--target local)
     fi
     printf 'nosh: building image %s from %s\n' "$image" "$dockerfile" >&2
@@ -1233,27 +1474,37 @@ ensure_local_image() {
 
 docker_exec_shell() {
   local exec_args=(exec -it)
+  local container_identity="${1:-$NAME}"
   local key
 
-  if [[ "${TERM:-}" == "xterm-kitty" ]]; then
-    exec_args+=(-e TERM=xterm-kitty)
+  if [[ -v NOSH_CALLER_TERM || ${TERM@a} == *x* ]]; then
+    local caller_term="${NOSH_CALLER_TERM-${TERM-}}"
+    exec_args+=(-e "TERM=$caller_term" -e "NOSH_CALLER_TERM=$caller_term")
+  else
+    exec_args+=(-e TERM -e NOSH_CALLER_TERM)
   fi
 
-  for key in TILIX_ID VTE_VERSION; do
+  for key in TILIX_ID VTE_VERSION OLLAMA_HOST; do
     if [[ -n "${!key-}" ]]; then
       exec_args+=(-e "$key=${!key}")
     fi
   done
 
-  exec_args+=(-w "$WORKDIR" "$NAME")
+  exec_args+=(-w "$WORKDIR" "$container_identity")
   if [[ "$RESUME_CODEX" == "true" ]]; then
     if [[ "$DRY_RUN" != "true" && -t 0 ]]; then
       local resume_ready
       printf '\nnosh: Copy the OTP and Basic Auth password shown above before continuing.\nPress Enter to open Codex resume… ' >&2
       IFS= read -r resume_ready || return 130
     fi
-    # docker exec does not read .bashrc; resolve user-installed tools explicitly.
-    exec_args+=(/bin/bash -c 'export PATH="$HOME/node_modules/.bin:$HOME/.local/bin:$PATH"; if [[ -n "${NOSH_TOOL_POLICY_REVISION:-}" ]]; then exec codex resume; fi; exec codex resume --dangerously-bypass-approvals-and-sandbox')
+    local resume_json
+    local -a resume_command
+    resume_json="$(python3 -I -S "$SCRIPT_DIR/nosh-dev-session.py" --resume-json --workdir "$WORKDIR")" || return $?
+    mapfile -d '' -t resume_command < <(python3 -I -S -c \
+      'import json,sys; sys.stdout.buffer.write(b"".join(s.encode()+b"\0" for s in json.loads(sys.argv[1])))' "$resume_json")
+    exec_args+=("${resume_command[@]}")
+  elif (( ${#DEFAULT_DEV_COMMAND[@]} )); then
+    exec_args+=("${DEFAULT_DEV_COMMAND[@]}")
   else
     exec_args+=(/bin/bash)
   fi
@@ -1337,8 +1588,8 @@ resolve_source_path() {
 
 expand_target() {
   local value="$1"
-  value="${value//\$\{HOME\}/$HOME}"
-  value="${value//\$HOME/$HOME}"
+  value="${value//\$\{HOME\}/${WORKLOAD_HOME:-$HOME}}"
+  value="${value//\$HOME/${WORKLOAD_HOME:-$HOME}}"
   printf '%s' "$value"
 }
 
@@ -1387,6 +1638,63 @@ add_mount_if_present() {
   fi
 }
 
+configure_audit_transport() {
+  [[ -z "${ENV_VALUES[NOSH_AUDIT_PRODUCER_TOKEN]+x}" ]] \
+    || die 'profiles cannot pass the host-only audit producer token into a runner'
+  local values=(
+    "$AUDIT_FORWARD_SOCKET" "$AUDIT_FORWARD_RUN_ID"
+    "$AUDIT_FORWARD_WORKSPACE_KEY" "$AUDIT_FORWARD_REQUIRED"
+    "$AUDIT_FORWARD_TRANSPORT"
+  )
+  local supplied=0
+  local value
+  for value in "${values[@]}"; do
+    [[ -z "$value" ]] || supplied=$((supplied + 1))
+  done
+  [[ "$supplied" -gt 0 ]] || return 0
+  [[ "$supplied" -eq "${#values[@]}" ]] \
+    || die 'incomplete internal audit transport configuration'
+  [[ "$AUDIT_FORWARD_REQUIRED" == true ]] \
+    || die 'forwarded audit transport must be required'
+  [[ "$AUDIT_FORWARD_TRANSPORT" == ssh-streamlocal-v1 ]] \
+    || die 'unsupported internal audit transport'
+  [[ "$AUDIT_FORWARD_RUN_ID" =~ ^[A-Za-z0-9_.-]{1,255}$ ]] \
+    || die 'invalid forwarded audit run ID'
+  [[ "$AUDIT_FORWARD_RUN_ID" != . && "$AUDIT_FORWARD_RUN_ID" != .. ]] \
+    || die 'invalid forwarded audit run ID'
+  [[ "$AUDIT_FORWARD_WORKSPACE_KEY" =~ ^[a-f0-9]{64}$ ]] \
+    || die 'invalid forwarded audit workspace key'
+  [[ "$AUDIT_FORWARD_SOCKET" == /* \
+    && "$AUDIT_FORWARD_SOCKET" != *:* \
+    && "$AUDIT_FORWARD_SOCKET" != *$'\n'* \
+    && "$AUDIT_FORWARD_SOCKET" != *$'\r'* ]] \
+    || die 'invalid forwarded audit socket path'
+  [[ -S "$AUDIT_FORWARD_SOCKET" ]] \
+    || die 'forwarded audit endpoint is not a Unix socket'
+  local canonical_socket
+  canonical_socket="$(readlink -f -- "$AUDIT_FORWARD_SOCKET")" \
+    || die 'cannot resolve forwarded audit socket'
+  [[ "$canonical_socket" == "$AUDIT_FORWARD_SOCKET" ]] \
+    || die 'forwarded audit socket path must be canonical'
+  local socket_identity
+  socket_identity="$(stat -Lc '%u:%g:%a' -- "$AUDIT_FORWARD_SOCKET")" \
+    || die 'cannot inspect forwarded audit socket'
+  [[ "$socket_identity" == "$(id -u):$(id -g):600" ]] \
+    || die 'forwarded audit socket must be mode 0600 and owned by the runner user'
+  [[ -z "${MOUNT_VOLUMES[/run/nosh-audit.sock]+x}" ]] \
+    || die 'a profile conflicts with the protected audit socket target'
+  for value in NOSH_AUDIT_SOCKET NOSH_AUDIT_RUN_ID NOSH_AUDIT_WORKSPACE_KEY NOSH_AUDIT_REQUIRED; do
+    [[ -z "${ENV_VALUES[$value]+x}" ]] \
+      || die "a profile conflicts with protected audit environment $value"
+  done
+  add_mount_volume "$AUDIT_FORWARD_SOCKET" /run/nosh-audit.sock ro
+  add_env_value NOSH_AUDIT_SOCKET /run/nosh-audit.sock
+  add_env_value NOSH_AUDIT_RUN_ID "$AUDIT_FORWARD_RUN_ID"
+  add_env_value NOSH_AUDIT_WORKSPACE_KEY "$AUDIT_FORWARD_WORKSPACE_KEY"
+  add_env_value NOSH_AUDIT_REQUIRED true
+  RUN_ARGS+=(--label io.notty.audit.transport=ssh-streamlocal-v1)
+}
+
 ensure_mount_source() {
   local source="$1"
   local create="${2:-}"
@@ -1429,14 +1737,13 @@ add_profile_mount() {
   case "$source_value" in
     '~/.codex'|'~/.codex/'*)
       agent_selected codex || return 0
-      [[ -z "$CODEX_HOME_OPTION" ]] || source_value="${CODEX_HOME_OPTION}${source_value#\~/.codex}"
+      add_codex_mounts
+      return 0
       ;;
     '~/.claude'|'~/.claude.json'|'~/.claude/'*) agent_selected claude || return 0 ;;
     '~/.gemini'|'~/.gemini/'*) agent_selected gemini || return 0 ;;
   esac
   source="$(resolve_source_path "$source_value")"
-  target="$(expand_target "$target_value")"
-
   if ! ensure_mount_source "$source" "$create" "$profile_name"; then
     local message="profile $profile_name: missing mount source $source"
     if [[ "$required" == "true" ]]; then
@@ -1446,6 +1753,10 @@ add_profile_mount() {
     return
   fi
 
+  if [[ "$target_value" == *'$HOME'* || "$target_value" == *'${HOME}'* ]]; then
+    ensure_workload_home || return $?
+  fi
+  target="$(expand_target "$target_value")"
   add_mount_volume "$source" "$target" "$mode"
 }
 
@@ -1481,31 +1792,48 @@ ensure_dir_if_parent_present() {
   fi
 }
 
+ensure_workload_home() {
+  if [[ -z "$WORKLOAD_HOME" ]]; then
+    WORKLOAD_HOME="$(python3 -I -S "$REPO_ROOT/scripts/nosh-image-home.py" "$IMAGE")" || return $?
+    add_env_value HOME "$WORKLOAD_HOME"
+  fi
+}
+
+add_home_mount_if_present() {
+  [[ -e "$1" ]] || return 0
+  ensure_workload_home || return $?
+  add_mount_volume "$1" "$WORKLOAD_HOME/$2" "$3"
+}
+
 add_codex_mounts() {
   local codex_state="${CODEX_HOME_OPTION:-$HOME/.codex}"
-  add_mount_if_present "$codex_state" "$HOME/.codex" rw
-  add_env_value CODEX_HOME "$HOME/.codex"
+  [[ -d "$codex_state" ]] || return 0
+  ensure_workload_home || return $?
+  CODEX_RESOURCES_ACTIVE=true
+  add_env_value CODEX_HOME "$WORKLOAD_HOME/.codex"
 }
 
 apply_codex_resource_policy() {
-  [[ "$AGENT_RESOURCE_POLICY" == true ]] || return 0
-  [[ "${MOUNT_VOLUMES[$HOME/.codex]:-}" == "${CODEX_HOME_OPTION:-$HOME/.codex}:$HOME/.codex:rw" ]] \
-    || die 'a profile changed the Codex state mount; use --codex-home to select the persistent profile'
-  add_env_value CODEX_HOME "$HOME/.codex"
-  add_env_value HOME "$HOME"
+  [[ "$CODEX_RESOURCES_ACTIVE" == true ]] || return 0
+  add_env_value CODEX_HOME "$WORKLOAD_HOME/.codex"
   local -a policy_args=(policy --home "$HOME" --codex-home "${CODEX_HOME_OPTION:-$HOME/.codex}"
-    --workspace "$WORKDIR" --skills "$AGENT_SKILLS" --settings "$AGENT_SETTINGS"
-    --plugins "$AGENT_PLUGINS" --tsv)
+    --target-home "$WORKLOAD_HOME" --workspace "$WORKDIR" --skills "$AGENT_SKILLS"
+    --settings "$AGENT_SETTINGS" --plugins "$AGENT_PLUGINS")
   local target source mode result
   for target in "${MOUNT_TARGETS[@]}"; do
     policy_args+=(--bind "${MOUNT_VOLUMES[$target]}")
   done
-  [[ "$DRY_RUN" == true ]] || policy_args+=(--prepare)
   result="$(python3 "$REPO_ROOT/scripts/codex-state.py" "${policy_args[@]}")" || return $?
+  CODEX_RESOURCE_GENERATION="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["generation"])' <<< "$result")"
   while IFS=$'\t' read -r source target mode; do
     [[ -z "$source" ]] || add_mount_volume "$source" "$target" "$mode"
-  done <<< "$result"
-  RUN_ARGS+=(--label "io.notty.codex.resources=$AGENT_SKILLS,$AGENT_SETTINGS,$AGENT_PLUGINS")
+  done < <(python3 -c 'import json,sys; [print("\t".join(r[k] for k in ("source","target","mode"))) for r in json.load(sys.stdin)["resources"]]' <<< "$result")
+  RUN_ARGS+=(--label "io.notty.codex.resources=$AGENT_SKILLS,$AGENT_SETTINGS,$AGENT_PLUGINS"
+    --label "io.notty.codex.profile=${CODEX_HOME_OPTION:-$HOME/.codex}"
+    --label "io.notty.codex.host-home=$HOME"
+    --label "io.notty.codex.target-home=$WORKLOAD_HOME"
+    --label "io.notty.codex.generation=$CODEX_RESOURCE_GENERATION"
+    --label "io.notty.codex.version=3")
 }
 
 agent_selected() {
@@ -1905,18 +2233,22 @@ add_default_mounts() {
     for agent in "${selected_agents[@]}"; do
       source="$HOME/.$agent"
       [[ "$agent" != codex ]] || source="${CODEX_HOME_OPTION:-$HOME/.codex}"
+      [[ "$agent" != antigravity ]] || source="$HOME/.gemini/antigravity-cli"
       [[ -d "$source" ]] || die "missing $agent home: $source"
     done
   fi
   if agent_selected codex; then add_codex_mounts; fi
-  if agent_selected gemini; then add_mount_if_present "$HOME/.gemini" "$HOME/.gemini" rw; fi
-  if agent_selected claude; then
-    add_mount_if_present "$HOME/.claude" "$HOME/.claude" rw
-    add_mount_if_present "$HOME/.claude.json" "$HOME/.claude.json" rw
+  if agent_selected gemini; then add_home_mount_if_present "$HOME/.gemini" ".gemini" rw; fi
+  if [[ "$AGENT_SELECTION" != auto ]] && agent_selected antigravity; then
+    add_home_mount_if_present "$HOME/.gemini/antigravity-cli" ".gemini/antigravity-cli" rw
   fi
-  add_mount_if_present "$HOME/.arduino15" "$HOME/.arduino15" ro
-  add_mount_if_present "$HOME/Arduino" "$HOME/Arduino" ro
-  add_mount_if_present "$HOME/node_modules" "$HOME/node_modules" ro
+  if agent_selected claude; then
+    add_home_mount_if_present "$HOME/.claude" ".claude" rw
+    add_home_mount_if_present "$HOME/.claude.json" ".claude.json" rw
+  fi
+  add_home_mount_if_present "$HOME/.arduino15" ".arduino15" ro
+  add_home_mount_if_present "$HOME/Arduino" "Arduino" ro
+  add_home_mount_if_present "$HOME/node_modules" "node_modules" ro
 }
 
 flush_collected_args() {
@@ -1939,6 +2271,21 @@ flush_collected_args() {
   done
 }
 
+is_paired_container() {
+  local registry_status
+  registry_status=0
+  python3 -I -S -c 'import sys; sys.path.insert(0, sys.argv[1]+"/lib"); from nosh.runtime_pair import load_pair, PairNotFoundError
+try: load_pair(name=sys.argv[2], workdir=sys.argv[3])
+except PairNotFoundError: sys.exit(3)
+' "$REPO_ROOT" "$NAME" "$WORKDIR" || registry_status=$?
+  [[ "$registry_status" != 0 ]] || return 0
+  # Invalid records must reach the pair helper, never name-based removal.
+  [[ "$registry_status" == 3 ]] || return 0
+  local role
+  role="$(docker inspect --format '{{index .Config.Labels "io.notty.pair.role"}}' "$NAME" 2>/dev/null)" || return 1
+  [[ "$role" == workload ]]
+}
+
 attach_container() {
   if [[ "$DRY_RUN" == "true" ]]; then
     docker_cmd start "$NAME"
@@ -1947,8 +2294,28 @@ attach_container() {
   fi
 
   if ! container_exists "$NAME"; then
-    printf 'nosh: container does not exist: %s\n' "$NAME" >&2
+    report_launch_failure "Container lookup failed for $NAME. Run docker info to check daemon access, then docker ps -a to confirm whether the selected container exists. Use nosh start if Docker confirms it is absent."
     return 1
+  fi
+  python3 -I -S "$REPO_ROOT/scripts/nosh-inspection.py" check "${INSPECTION_SELECTION[@]}" --container "$NAME" || return $?
+  python3 -I -S "$REPO_ROOT/scripts/nosh-codex-container.py" review --container "$NAME" --workdir "$WORKDIR" || return $?
+  if is_paired_container; then
+    local pair_identity
+    pair_identity="$(python3 -I -S "$REPO_ROOT/scripts/nosh-pair.py" inspect --name "$NAME" --workdir "$WORKDIR" \
+      --json "${TOOL_POLICY_ARGS[@]}" | python3 -I -S -c 'import json,sys; print(json.load(sys.stdin)["workloadId"])')"
+    if [[ "$AGENT_RESOURCE_POLICY" == true ]]; then
+      local actual_pair_policy
+      actual_pair_policy="$(docker inspect --format '{{index .Config.Labels "io.notty.codex.resources"}}' "$pair_identity")"
+      [[ "$actual_pair_policy" == "$AGENT_SKILLS,$AGENT_SETTINGS,$AGENT_PLUGINS" ]] || die 'Codex access controls changed; recreate the pair'
+    fi
+    local -a pair_codex_verify=(--container "$pair_identity" --workdir "$WORKDIR")
+    if agent_selected codex && [[ -d "${CODEX_HOME_OPTION:-$HOME/.codex}" ]]; then
+      pair_codex_verify+=(--expected-profile "${CODEX_HOME_OPTION:-$HOME/.codex}")
+    fi
+    python3 -I -S "$REPO_ROOT/scripts/nosh-codex-container.py" verify "${pair_codex_verify[@]}"
+    [[ "$DETACH" != true ]] || return 0
+    docker_exec_shell "$pair_identity"
+    return
   fi
   assert_container_workload "$NAME"
   python3 -I -S "$REPO_ROOT/scripts/nosh-tool-policy.py" verify --workdir "$WORKDIR" --container "$NAME" "${TOOL_POLICY_ARGS[@]}" >/dev/null
@@ -1957,15 +2324,13 @@ attach_container() {
     actual_policy="$(docker inspect --format '{{index .Config.Labels "io.notty.codex.resources"}}' "$NAME")"
     [[ "$actual_policy" == "$AGENT_SKILLS,$AGENT_SETTINGS,$AGENT_PLUGINS" ]] || die 'Codex access controls changed; recreate the container'
   fi
+  local -a codex_verify=(--container "$NAME" --workdir "$WORKDIR")
+  if agent_selected codex && [[ -d "${CODEX_HOME_OPTION:-$HOME/.codex}" ]]; then
+    codex_verify+=(--expected-profile "${CODEX_HOME_OPTION:-$HOME/.codex}")
+  fi
+  python3 -I -S "$REPO_ROOT/scripts/nosh-codex-container.py" verify "${codex_verify[@]}"
   if ! container_running "$NAME"; then
-    local mounted_codex resource_policy
-    mounted_codex="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "'"$HOME"'/.codex"}}{{.Source}}{{end}}{{end}}' "$NAME")"
-    resource_policy="$(docker inspect --format '{{index .Config.Labels "io.notty.codex.resources"}}' "$NAME")"
-    if [[ -n "$mounted_codex" && -n "$resource_policy" && "$resource_policy" != '<no value>' ]]; then
-      python3 "$REPO_ROOT/scripts/codex-state.py" launch --codex-home "$mounted_codex" -- docker start "$NAME"
-    else
-      docker_quiet start "$NAME"
-    fi
+    python3 -I -S "$REPO_ROOT/scripts/nosh-codex-container.py" start "${codex_verify[@]}"
   fi
   python3 -I -S "$REPO_ROOT/scripts/nosh-tool-policy.py" verify --release --workdir "$WORKDIR" --container "$NAME" "${TOOL_POLICY_ARGS[@]}" >/dev/null
   [[ "$DETACH" != true ]] || return 0
@@ -2029,6 +2394,10 @@ set_container_login_password() {
 }
 
 remove_container() {
+  if [[ "$DRY_RUN" != true ]] && is_paired_container; then
+    python3 -I -S "$REPO_ROOT/scripts/nosh-pair.py" remove --name "$NAME" --workdir "$WORKDIR"
+    return
+  fi
   if [[ "$DRY_RUN" == "true" ]] || container_exists "$NAME"; then
     docker_cmd rm -f "$NAME"
   else
@@ -2051,8 +2420,12 @@ cleanup_container() {
   fi
 
   if [[ "$DRY_RUN" == "true" ]]; then
-    docker_cmd stop "$NAME"
+    docker_cmd stop --time 20 "$NAME"
     docker_cmd rm "$NAME"
+    return
+  fi
+  if is_paired_container; then
+    python3 -I -S "$REPO_ROOT/scripts/nosh-pair.py" remove --name "$NAME" --workdir "$WORKDIR"
     return
   fi
 
@@ -2060,7 +2433,7 @@ cleanup_container() {
     return
   fi
   if container_running "$NAME"; then
-    docker stop "$NAME" >/dev/null || true
+    docker stop --time 20 "$NAME" >/dev/null || true
   fi
   docker rm "$NAME" >/dev/null || true
 }
@@ -2259,7 +2632,7 @@ resolve_nosh_guard_bin() {
   candidate="$NOSH_PATH_CONFIG_GUARD_BIN"
   if [[ -n "$candidate" ]]; then
     if [[ ! -x "$candidate" ]]; then
-      die "configured Nosh Guard is not executable: $candidate (rerun $REPO_ROOT/scripts/setup-nosh.sh)"
+      die "configured Nosh Guard is not executable: $candidate (rerun $REPO_ROOT/scripts/nosh.sh install)"
     fi
     GUARD_BIN="$candidate"
     return
@@ -2276,7 +2649,7 @@ resolve_nosh_guard_bin() {
     return
   fi
 
-  die "guarded commands require nosh-guard; run $REPO_ROOT/scripts/setup-nosh.sh or set NOSH_GUARD_BIN"
+  die "guarded commands require nosh-guard; run $REPO_ROOT/scripts/nosh.sh install or set NOSH_GUARD_BIN"
 }
 
 dry_run_nosh_guard_bin() {
@@ -2307,6 +2680,21 @@ dry_run_nosh_guard_bin() {
   fi
 
   printf 'nosh-guard'
+}
+
+resolve_setup_guard_bin() {
+  local report check_status=0
+  # The ordinary launcher may resolve checkout JS. Setup's sudo boundary must
+  # instead use the installer check's protected root-owned helper and ancestry.
+  report="$(bash "$REPO_ROOT/scripts/install-nosh-launchers.sh" --check-json)" || check_status=$?
+  ((check_status <= 1)) || die 'Guard installation status could not be verified'
+  GUARD_BIN="$(printf '%s' "$report" | python3 -I -S -c '
+import json, sys
+r = json.load(sys.stdin)
+if r.get("guardReady") is not True:
+    sys.exit("Guard is not ready: " + str(r.get("guardDetail", "run nosh install")))
+print(r["guardPrefix"] + "/bin/nosh-guard")
+')" || die 'Install/start the protected Guard with nosh install before a managed setup launch'
 }
 
 resolve_build_context() {
@@ -2596,33 +2984,27 @@ run_build_profile_command() {
         shift
         ;;
       --http-capture)
-        if [[ "$workflow" != "net-learn" ]]; then
-          die "--http-capture is supported only by nosh build net learn"
-        fi
         require_value "$option" "${2:-}"
         if [[ "$http_capture_seen" == "true" ]]; then
           die "--http-capture may be specified only once"
         fi
         case "$2" in
-          none|mitmproxy) ;;
-          *) die "invalid --http-capture: $2 (expected none or mitmproxy)" ;;
+          none|mitmproxy|burp) ;;
+          *) die "invalid --http-capture: $2 (expected none, mitmproxy, or burp)" ;;
         esac
         http_capture_seen="true"
         build_options+=(--http-capture "$2")
         shift 2
         ;;
       --http-capture=*)
-        if [[ "$workflow" != "net-learn" ]]; then
-          die "--http-capture is supported only by nosh build net learn"
-        fi
         value="${option#--http-capture=}"
         require_value "--http-capture" "$value"
         if [[ "$http_capture_seen" == "true" ]]; then
           die "--http-capture may be specified only once"
         fi
         case "$value" in
-          none|mitmproxy) ;;
-          *) die "invalid --http-capture: $value (expected none or mitmproxy)" ;;
+          none|mitmproxy|burp) ;;
+          *) die "invalid --http-capture: $value (expected none, mitmproxy, or burp)" ;;
         esac
         http_capture_seen="true"
         build_options+=(--http-capture "$value")
@@ -2853,6 +3235,9 @@ delegate_to_nosh_guard() {
       if [[ -n "$SECURITY_PROFILE_DIR" ]]; then
         guard_command+=(--profile-dir "$SECURITY_PROFILE_DIR")
       fi
+      if [[ -n "$SERVICE_PROFILE_DIR" ]]; then
+        guard_command+=(--service-profile-dir "$SERVICE_PROFILE_DIR")
+      fi
       if [[ "$PERSIST" == "true" ]]; then
         guard_command+=(--persist)
       fi
@@ -2860,6 +3245,9 @@ delegate_to_nosh_guard() {
         guard_command+=(--start-app)
       else
         guard_command+=(--no-start-app)
+      fi
+      if [[ "$COLLAB_ENABLED" == "true" || "$START_APP" == "true" ]]; then
+        guard_command+=(--service-image "${NOSH_SERVICE_IMAGE:-nosh-service:latest}")
       fi
       ;;
   esac
@@ -2903,10 +3291,10 @@ offer_saved_network_policy() {
   printf '\nSaved network profile found for %q\n%s\n' "$WORKDIR" "$hint"
   if ! launch_yes_no 'Run with existing policy'; then
     if launch_yes_no 'Profile new run'; then
-      # Let init validate every caller option; never discard overrides.
+      # Let the network command validate every caller option; never discard overrides.
       local original=("${LAUNCH_ARGUMENTS[@]}")
       [[ "${original[0]:-}" != start ]] || original=("${original[@]:1}")
-      exec bash "$REPO_ROOT/scripts/nosh.sh" init --step learn "${original[@]}" --workdir "$WORKDIR"
+      exec bash "$REPO_ROOT/scripts/nosh.sh" net learn "${original[@]}" --workdir "$WORKDIR"
     fi
     if launch_yes_no 'Run without policy'; then
       printf 'This run has no Guard network policy enforcement. Saved policy retained.\n'
@@ -2928,7 +3316,7 @@ offer_saved_network_policy() {
     authority=(sudo --)
   fi
   status="$(unset_server_auth_environment; "${authority[@]}" "$GUARD_BIN" net status --workdir "$WORKDIR" --workload "$WORKLOAD" --json)" \
-    || die 'Policy status check failed; no container was launched. Resume nosh init.'
+    || die 'Policy status check failed; no container was launched. Open nosh setup.'
   selected="$(printf '%s' "$status" | python3 -I -S "$REPO_ROOT/scripts/nosh-launch-policy.py" activation "$WORKDIR" "$WORKLOAD")" \
     || die 'No verified applied policy selected; no container was launched.'
   mapfile -t values <<< "$selected"
@@ -2951,6 +3339,12 @@ delegate_net_to_nosh_guard() {
   )
 
   if [[ "$AGENTS_EXPLICIT" == true ]]; then guard_command+=(--agents "$AGENT_SELECTION"); fi
+  if [[ -n "$NET_APPLICATION_LAUNCH" ]]; then guard_command+=(--application-launch "$NET_APPLICATION_LAUNCH"); fi
+  if [[ -n "$NET_SERVICES" ]]; then guard_command+=(--services "$NET_SERVICES"); fi
+  if [[ -n "$NET_SERVICE_IMAGE" ]]; then guard_command+=(--service-image "$NET_SERVICE_IMAGE"); fi
+  if [[ -n "$NET_SERVICE_PAIR" ]]; then guard_command+=(--service-pair "$NET_SERVICE_PAIR"); fi
+  if [[ -n "$NET_INPUT" ]]; then guard_command+=(--net-input "$NET_INPUT"); fi
+  if [[ -n "$NET_EXPECTED_INPUT_DIGEST" ]]; then guard_command+=(--expected-net-input-digest "$NET_EXPECTED_INPUT_DIGEST"); fi
   if [[ -n "$TOOL_MODE" ]]; then guard_command+=(--tool-mode "$TOOL_MODE"); fi
   if [[ -n "$CODEX_HOME_OPTION" && "$WORKLOAD" == dev ]]; then guard_command+=(--codex-home "$CODEX_HOME_OPTION"); fi
   if [[ "$AGENT_RESOURCE_POLICY" == true ]]; then
@@ -2961,6 +3355,7 @@ delegate_net_to_nosh_guard() {
     learn)
       guard_command+=(--image "$IMAGE")
       guard_command+=(--review-output)
+      if [[ -n "$NET_HTTP_CAPTURE" ]]; then guard_command+=(--http-capture "$NET_HTTP_CAPTURE"); fi
       if [[ -n "$NET_DURATION" ]]; then
         guard_command+=(--duration "$NET_DURATION")
       fi
@@ -3069,13 +3464,22 @@ delegate_net_to_nosh_guard() {
     return
   fi
 
-  resolve_nosh_guard_bin
+  if [[ -n "$NET_APPLICATION_LAUNCH" || -n "$NET_SERVICES" || -n "$NET_SERVICE_PAIR" ]]; then
+    resolve_setup_guard_bin
+    if ((EUID != 0)); then NET_AUTHORITY=(sudo --); fi
+  else
+    resolve_nosh_guard_bin
+  fi
   # The workflow command and every runner it creates are credentialless.
   unset_server_auth_environment
-  if [[ "$NET_COMMAND" == learn && "$NET_JSON" == false && "$NET_NO_REVIEW" == false ]]; then
-    "$GUARD_BIN" "${guard_command[@]}"
+  if [[ "$NET_COMMAND" == learn && "$NET_JSON" == false && "$NET_NO_REVIEW" == false && "$NET_HTTP_CAPTURE" != mitmproxy ]]; then
+    "${NET_AUTHORITY[@]}" "$GUARD_BIN" "${guard_command[@]}"
     bash "$REPO_ROOT/scripts/nosh-net-review.sh" review --workdir "$WORKDIR" --workload "$WORKLOAD" \
       || warn "learning was saved; reopen it with nosh net review --workdir $(shell_quote "$WORKDIR")"
+    if [[ -n "$NET_SERVICES" || -n "$NET_SERVICE_PAIR" || "$COLLAB_ENABLED" == true || "$START_APP" == true ]]; then
+      bash "$REPO_ROOT/scripts/nosh-net-review.sh" review --role service --workdir "$WORKDIR" --workload "$WORKLOAD" \
+        || warn "service learning was saved; reopen it with nosh net review --role service --workdir $(shell_quote "$WORKDIR")"
+    fi
     return
   fi
   exec "${NET_AUTHORITY[@]}" "$GUARD_BIN" "${guard_command[@]}"
@@ -3085,7 +3489,7 @@ build_container_command() {
   local command
 
   if [[ "$START_APP" == "true" ]]; then
-    command="cd $(shell_quote "$APP_WORKDIR") && exec npm run start:next:sse"
+    command="cd $(shell_quote "$APP_WORKDIR") && exec env MCP_TRANSPORT=sse node server.js"
   else
     command="trap 'exit 0' TERM INT; while sleep 3600; do :; done"
   fi
@@ -3094,7 +3498,11 @@ build_container_command() {
 }
 
 start_container() {
+  resolve_start_app_mode
   if container_exists "$NAME"; then
+    if [[ "$START_APP" == true || "$COLLAB_ENABLED" == true ]] && ! is_paired_container; then
+      die 'existing container has no isolated service pair; preserve its data, then recreate it before enabling services'
+    fi
     if (( ${#ALLOWED_MCP_TOOLS[@]} )); then
       die '--allow-mcp-tool changes container startup; use nosh recreate with the same options'
     fi
@@ -3103,7 +3511,13 @@ start_container() {
     return
   fi
 
-  ensure_local_image "$IMAGE" || return $?
+  if [[ "$START_APP" == true || "$COLLAB_ENABLED" == true || -n "$INSPECTION_CONFIG" ]]; then
+    if [[ "$DRY_RUN" != true ]] && ! docker image inspect -- "$IMAGE" >/dev/null 2>&1; then
+      die "provide the local workload image $IMAGE before starting this workload"
+    fi
+  else
+    ensure_local_image "$IMAGE" || return $?
+  fi
   prepare_auth_state_directory
 
   RUN_ARGS=(
@@ -3122,6 +3536,12 @@ start_container() {
     -e "NOSH_WORKLOAD=$WORKLOAD"
     --label "io.notty.guard.workload=$WORKLOAD"
   )
+  if [[ -n "$INSPECTION_CONFIG" ]]; then
+    RUN_ARGS+=(--label "io.notty.setup.http-inspection=$INSPECTION_FINGERPRINT")
+    if [[ "$DRY_RUN" == true ]]; then
+      printf 'nosh: Guard will prepare HTTP inspection, bind the new container, and supervise it through exit.\n'
+    fi
+  fi
 
   add_publish_args
 
@@ -3135,6 +3555,10 @@ start_container() {
     "NOTTY_MCP_SPAWN_OTP_TTL_SECONDS" \
     "$DEFAULT_MCP_SPAWN_OTP_TTL_SECONDS"
   load_profiles
+  if [[ -n "${TERM:-}" ]]; then
+    add_env_value TERM "$TERM"
+  fi
+  configure_audit_transport
   apply_codex_resource_policy
   if [[ -n "${OLLAMA_HOST:-}" ]]; then
     add_env_value "OLLAMA_HOST" "$OLLAMA_HOST"
@@ -3207,28 +3631,51 @@ start_container() {
   resolve_start_app_mode
   build_container_command
 
+  if [[ "$START_APP" == true || "$COLLAB_ENABLED" == true ]]; then
+    local pair_services=()
+    [[ "$COLLAB_ENABLED" != true ]] || pair_services+=(collab)
+    [[ "$START_APP" != true ]] || pair_services+=(notty-mcp)
+    local pair_launch
+    pair_launch="$(python3 -I -S -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \
+      docker "${RUN_ARGS[@]}" "$IMAGE" node /app/scripts/nosh-services.mjs \
+      --services "$(join_by_comma "${pair_services[@]}")" -- /bin/bash -c \
+      'trap "exit 0" TERM INT; while sleep 3600; do :; done')"
+    if [[ "$DRY_RUN" == true ]]; then
+      printf 'nosh: isolated service pair (workload + trusted service image), credentials issued by nosh auth.\n'
+      printf 'nosh: selected services: %s; workload image: %q; service image: %q; profiles: %q\n' \
+        "$(join_by_comma "${pair_services[@]}")" "$IMAGE" "${NOSH_SERVICE_IMAGE:-nosh-service:latest}" \
+        "$(join_by_comma "${PROFILES[@]}")"
+      return 0
+    fi
+    python3 -I -S "$REPO_ROOT/scripts/nosh-pair.py" start --workdir "$WORKDIR" --launch-json "$pair_launch" "${TOOL_POLICY_ARGS[@]}" "${INSPECTION_ARGS[@]}"
+    [[ "$DETACH" != true ]] || return 0
+    local pair_status=0
+    attach_container || pair_status=$?
+    cleanup_container
+    return "$pair_status"
+  fi
+
   if [[ "$DRY_RUN" != "true" ]]; then
     print_labeled_redacted_command \
       "nosh docker run" docker "${RUN_ARGS[@]}" "$IMAGE" "${CONTAINER_COMMAND[@]}"
   fi
-  local codex_volume="${MOUNT_VOLUMES[$HOME/.codex]:-}"
-  # Ordinary shells share host agent profiles; exclusive leases belong to the
-  # explicitly requested resource policy.
-  if [[ "$DRY_RUN" != true && "$AGENT_RESOURCE_POLICY" == true && -n "$codex_volume" ]]; then
-    python3 "$REPO_ROOT/scripts/codex-state.py" launch --codex-home "${codex_volume%%:*}" -- python3 -I -S "$REPO_ROOT/scripts/nosh-tool-policy.py" launch --workdir "$WORKDIR" "${TOOL_POLICY_ARGS[@]}" -- "${RUN_ARGS[@]}" "$IMAGE" "${CONTAINER_COMMAND[@]}"
+  local codex_volume="${MOUNT_VOLUMES[$WORKLOAD_HOME/.codex]:-}"
+  # Every Codex workload holds the original profile lease for its lifetime.
+  if [[ "$DRY_RUN" != true && "$CODEX_RESOURCES_ACTIVE" == true && -n "$codex_volume" ]]; then
+    python3 "$REPO_ROOT/scripts/codex-state.py" launch --codex-home "${CODEX_HOME_OPTION:-$HOME/.codex}" --workspace "$WORKDIR" --target-home "$WORKLOAD_HOME" --generation "$CODEX_RESOURCE_GENERATION" --skills "$AGENT_SKILLS" --settings "$AGENT_SETTINGS" --plugins "$AGENT_PLUGINS" -- python3 -I -S "$REPO_ROOT/scripts/nosh-tool-policy.py" launch --workdir "$WORKDIR" "${TOOL_POLICY_ARGS[@]}" "${INSPECTION_ARGS[@]}" -- "${RUN_ARGS[@]}" "$IMAGE" "${CONTAINER_COMMAND[@]}"
   else
     if [[ "$DRY_RUN" == true ]]; then
       docker_quiet "${RUN_ARGS[@]}" "$IMAGE" "${CONTAINER_COMMAND[@]}"
       printf 'nosh: startup will adapt and verify any applied environment policy before releasing the workload.\n'
     else
-      python3 -I -S "$REPO_ROOT/scripts/nosh-tool-policy.py" launch --workdir "$WORKDIR" "${TOOL_POLICY_ARGS[@]}" -- "${RUN_ARGS[@]}" "$IMAGE" "${CONTAINER_COMMAND[@]}"
+      python3 -I -S "$REPO_ROOT/scripts/nosh-tool-policy.py" launch --workdir "$WORKDIR" "${TOOL_POLICY_ARGS[@]}" "${INSPECTION_ARGS[@]}" -- "${RUN_ARGS[@]}" "$IMAGE" "${CONTAINER_COMMAND[@]}"
     fi
   fi
   if [[ "$DRY_RUN" != "true" ]]; then
     sleep 1
   fi
   if [[ "$DRY_RUN" != "true" ]] && ! container_running "$NAME"; then
-    printf 'nosh: container exited before shell attach: %s\n' "$NAME" >&2
+    report_launch_failure "Container exited before shell attach: $NAME. Inspect its state and startup logs with docker inspect and docker logs using this container name before retrying."
     print_container_logs
     cleanup_container
     return 1
@@ -3337,13 +3784,18 @@ if [[ "${1:-}" == "completion" ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == "capture" ]]; then
+  resolve_nosh_guard_bin
+  exec "$GUARD_BIN" "$@"
+fi
+
 if [[ "${1:-}" == "build" ]]; then
   shift
   run_build_command "$@"
   exit $?
 fi
 
-if [[ "${1:-}" == "review" || "${1:-}" == "policy" || "${1:-}" == "gateway" ]]; then
+if [[ "${1:-}" == "review" || "${1:-}" == "policy" || "${1:-}" == "gateway" || "${1:-}" == "audit" ]]; then
   delegated_command="$1"
   shift
   resolve_nosh_guard_bin
@@ -3353,30 +3805,47 @@ fi
 
 COMMAND="start"
 DETACH=false
+INSPECTION_SELECTION=()
+INSPECTION_ARGS=()
+INSPECTION_CONFIG=''
 RESUME_CODEX="false"
+SHELL_SESSION=false
+DEFAULT_DEV_COMMAND=()
 WORKLOAD="dev"
 AGENT_SELECTION="auto"
 AGENTS_EXPLICIT="false"
 CODEX_HOME_OPTION="${CODEX_HOME:-}"
 CODEX_HOME_EXPLICIT=false
 AGENT_RESOURCE_POLICY=false
+CODEX_RESOURCES_ACTIVE=false
+CODEX_RESOURCE_GENERATION=""
+WORKLOAD_HOME=""
 AGENT_SKILLS=ro
-AGENT_SETTINGS=ro
-AGENT_PLUGINS=ro
+AGENT_SETTINGS=rw
+AGENT_PLUGINS=rw
 AGENT_BASELINES=()
 NET_WORKFLOW="false"
 NET_COMMAND=""
+NET_HTTP_CAPTURE=""
 NET_DURATION=""
 NET_DURATION_SEEN="false"
 NET_REVISION=""
 NET_EXPECTED_DEPLOYMENT=""
+NET_APPLICATION_LAUNCH=""
+NET_SERVICES=""
+NET_SERVICE_IMAGE=""
+NET_SERVICE_PAIR=""
+NET_INPUT=""
+NET_EXPECTED_INPUT_DIGEST=""
 NET_AUTHORITY=()
 NET_REVIEWER=""
 NET_YES="false"
 NET_JSON="false"
 NET_NO_REVIEW="false"
 NET_REPAIR="false"
-IMAGE="${NOSH_IMAGE:-nosh}"
+DEFAULT_SOURCE_IMAGE=nosh
+[[ ${NOSH_SOURCE_KIND:-installed} != development ]] || DEFAULT_SOURCE_IMAGE=nosh-dev
+IMAGE="${NOSH_IMAGE:-$DEFAULT_SOURCE_IMAGE}"
 NETWORK=""
 TOOL_MODE=""
 TOOL_POLICY_ARGS=()
@@ -3384,6 +3853,7 @@ ALLOWED_MCP_TOOLS=()
 SECURITY_MODE="legacy"
 SECURITY_MODE_EXPLICIT="false"
 SECURITY_PROFILE_DIR="${NOSH_GUARD_PROFILE_DIR:-}"
+SERVICE_PROFILE_DIR="${NOSH_GUARD_SERVICE_PROFILE_DIR:-}"
 OTP="${NOTTY_MCP_SPAWN_OTP:-}"
 OTP_EXPLICIT="false"
 OTP_ENABLED="true"
@@ -3432,6 +3902,12 @@ START_APP_EXPLICIT="false"
 declare -A ENV_VALUES=()
 declare -A MOUNT_VOLUMES=()
 declare -A DEVICE_SEEN=()
+
+AUDIT_FORWARD_SOCKET="${NOSH_AUDIT_SOCKET:-}"
+AUDIT_FORWARD_RUN_ID="${NOSH_AUDIT_RUN_ID:-}"
+AUDIT_FORWARD_WORKSPACE_KEY="${NOSH_AUDIT_WORKSPACE_KEY:-}"
+AUDIT_FORWARD_REQUIRED="${NOSH_AUDIT_REQUIRED:-}"
+AUDIT_FORWARD_TRANSPORT="${NOSH_AUDIT_TRANSPORT:-}"
 
 if [[ "${1:-}" == "auth" ]]; then
   shift
@@ -3513,7 +3989,26 @@ while [[ $# -gt 0 ]]; do
       option="${1%%=*}"; value="${1#*=}"
       shift; set -- "$option" "$value" "$@"
       ;;
+    --http-capture)
+      require_net_workflow_option "$1"
+      require_value "$1" "${2:-}"
+      [[ -z "$NET_HTTP_CAPTURE" ]] || die '--http-capture may be specified only once'
+      case "$2" in none|mitmproxy|burp) ;; *) die '--http-capture must be none, mitmproxy, or burp' ;; esac
+      NET_HTTP_CAPTURE="$2"
+      shift 2
+      ;;
+    --http-capture=*)
+      value="${1#*=}"; shift; set -- --http-capture "$value" "$@"
+      ;;
     --detach) DETACH=true; PERSIST=true; shift ;;
+    --http-inspection|--inspection-failure-mode)
+      [[ "$NET_WORKFLOW" != true ]] || die 'Use --http-capture for network learning; runtime inspection options require an ordinary start.'
+      require_value "$1" "${2:-}"
+      if [[ "$1" == --http-inspection ]]; then INSPECTION_SELECTION+=(--provider "$2")
+      else INSPECTION_SELECTION+=(--failure-mode "$2"); fi
+      shift 2 ;;
+    --http-inspection=*|--inspection-failure-mode=*)
+      option="${1%%=*}"; value="${1#*=}"; shift; set -- "$option" "$value" "$@" ;;
     --no-review)
       [[ "$NET_WORKFLOW" == true && "$NET_COMMAND" == learn ]] || die '--no-review is supported only by net learn'
       NET_NO_REVIEW=true
@@ -3550,6 +4045,11 @@ while [[ $# -gt 0 ]]; do
     --resume)
       reject_net_option "--resume"
       RESUME_CODEX="true"
+      shift
+      ;;
+    --shell)
+      reject_net_option '--shell'
+      SHELL_SESSION=true
       shift
       ;;
     --collab)
@@ -3636,6 +4136,18 @@ while [[ $# -gt 0 ]]; do
       fi
       shift
       ;;
+    --service-profile-dir)
+      reject_net_option "--service-profile-dir"
+      require_value "$1" "${2:-}"
+      SERVICE_PROFILE_DIR="$2"
+      shift 2
+      ;;
+    --service-profile-dir=*)
+      reject_net_option "--service-profile-dir"
+      SERVICE_PROFILE_DIR="${1#*=}"
+      require_value "--service-profile-dir" "$SERVICE_PROFILE_DIR"
+      shift
+      ;;
     --image)
       require_value "$1" "${2:-}"
       IMAGE="$2"
@@ -3680,6 +4192,48 @@ while [[ $# -gt 0 ]]; do
       require_value "--otp" "$OTP"
       OTP_EXPLICIT="true"
       shift
+      ;;
+    --application-launch)
+      require_net_workflow_option "$1"
+      require_value "$1" "${2:-}"
+      [[ -z "$NET_APPLICATION_LAUNCH" ]] || die '--application-launch may be specified only once'
+      NET_APPLICATION_LAUNCH="$2"
+      mark_net_launch_option "$1"
+      shift 2
+      ;;
+    --services|--service-image|--service-pair)
+      require_net_workflow_option "$1"
+      require_value "$1" "${2:-}"
+      case "$1" in
+        --services) [[ -z "$NET_SERVICES" ]] || die '--services may be specified only once'; NET_SERVICES="$2" ;;
+        --service-image) [[ -z "$NET_SERVICE_IMAGE" ]] || die '--service-image may be specified only once'; NET_SERVICE_IMAGE="$2" ;;
+        --service-pair) [[ -z "$NET_SERVICE_PAIR" ]] || die '--service-pair may be specified only once'; NET_SERVICE_PAIR="$2" ;;
+      esac
+      mark_net_launch_option "$1"
+      shift 2
+      ;;
+    --net-input)
+      require_net_workflow_option "$1"
+      require_value "$1" "${2:-}"
+      [[ -z "$NET_INPUT" ]] || die '--net-input may be specified only once'
+      NET_INPUT="$2"
+      mark_net_launch_option "$1"
+      shift 2
+      ;;
+    --expected-net-input-digest)
+      require_net_workflow_option "$1"
+      require_value "$1" "${2:-}"
+      [[ "$2" =~ ^sha256:[a-f0-9]{64}$ ]] || die '--expected-net-input-digest requires a sha256 digest'
+      NET_EXPECTED_INPUT_DIGEST="$2"
+      mark_net_launch_option "$1"
+      shift 2
+      ;;
+    --expected-deployment)
+      require_net_workflow_option "$1"
+      require_value "$1" "${2:-}"
+      [[ "$2" =~ ^sha256:[a-f0-9]{64}$ ]] || die '--expected-deployment requires a sha256 digest'
+      NET_EXPECTED_DEPLOYMENT="$2"
+      shift 2
       ;;
     --workdir)
       require_value "$1" "${2:-}"
@@ -3822,7 +4376,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     *)
-      printf 'nosh: unknown argument: %s\n' "$1" >&2
+      report_launch_failure "unknown argument: $1. Run nosh --help for the supported arguments."
       if [[ "$NET_WORKFLOW" == "true" ]]; then
         net_usage >&2
       else
@@ -3834,6 +4388,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 SECURITY_MODE="$(normalize_security_mode "$SECURITY_MODE")"
+if [[ "$SHELL_SESSION" == true ]]; then
+  [[ "$RESUME_CODEX" != true ]] || die '--shell cannot be combined with --resume'
+  [[ "$WORKLOAD" == dev && ( "$COMMAND" == start || "$COMMAND" == attach ) ]] || die '--shell requires DEV start or attach'
+  [[ "$SECURITY_MODE" == legacy ]] || die 'Use nosh setup start dev --shell for managed workloads'
+fi
 if [[ "$RESUME_CODEX" == "true" ]]; then
   [[ "$COMMAND" == "start" || "$COMMAND" == "attach" ]] || die "--resume is supported only with start or attach"
   [[ "$SECURITY_MODE" == "legacy" ]] || die "--resume is supported only in legacy mode"
@@ -3858,10 +4417,13 @@ fi
 # or loading configuration that only applies when creating a container.
 case "$WORKLOAD" in dev|run) ;; *) die '--workload must be dev or run' ;; esac
 case "$AGENT_SELECTION" in auto|none) ;; *)
-  [[ "$AGENT_SELECTION" =~ ^(codex|claude|gemini)(,(codex|claude|gemini))*$ ]] || die 'invalid --agents selection'
+  [[ "$AGENT_SELECTION" =~ ^(codex|claude|gemini|antigravity)(,(codex|claude|gemini|antigravity))*$ ]] || die 'invalid --agents selection'
+  if [[ ",$AGENT_SELECTION," == *",gemini,"* && ",$AGENT_SELECTION," == *",antigravity,"* ]]; then
+    die 'Gemini and Antigravity state overlap; select only one state mount'
+  fi
   IFS=',' read -r -a selected_agents <<< "$AGENT_SELECTION"
   for agent in "${selected_agents[@]}"; do
-    case "$agent" in codex|claude|gemini) ;; *) die 'invalid --agents selection' ;; esac
+    case "$agent" in codex|claude|gemini|antigravity) ;; *) die 'invalid --agents selection' ;; esac
   done ;;
 esac
 if [[ "$WORKLOAD" != dev && "$CODEX_HOME_EXPLICIT" == true ]]; then
@@ -3880,11 +4442,10 @@ if [[ "$WORKLOAD" == run ]]; then
     case "$profile" in codex|claude|claud|gemini|agents|antigravity) die 'agent profiles require the dev workload' ;; esac
   done
 fi
-WORKLOAD_SUFFIX="-$WORKLOAD"
 if [[ "$COMMAND" == "start" && "$NET_WORKFLOW" == "false" \
   && "$SECURITY_MODE" == "legacy" && "$PROFILE_LIST" == "false" \
   && "$DRY_RUN" == "false" ]]; then
-  existing_name="${NAME:-nosh-$(sanitize_name_part "$(basename "$WORKDIR")")$WORKLOAD_SUFFIX}"
+  existing_name="${NAME:-$(sanitize_name_part "$(basename "$WORKDIR")")}"
   if container_running "$existing_name"; then
     assert_container_workload "$existing_name"
     NAME="$existing_name"
@@ -3892,6 +4453,9 @@ if [[ "$COMMAND" == "start" && "$NET_WORKFLOW" == "false" \
   fi
 fi
 offer_saved_network_policy
+if [[ "$NET_WORKFLOW" == "true" && ${#INSPECTION_SELECTION[@]} -gt 0 ]]; then
+  die 'Use --http-capture for network learning; runtime inspection options require an ordinary start.'
+fi
 if [[ "$NET_WORKFLOW" == "true" ]]; then
   WORKDIR="$(cd -P "$WORKDIR" && pwd)"
 fi
@@ -3928,7 +4492,17 @@ if [[ "$PROFILE_LIST" == "true" ]]; then
 fi
 if [[ "$NET_WORKFLOW" == "true" ]]; then
   validate_net_options
-  case "$NET_COMMAND" in
+  if [[ -n "$NET_APPLICATION_LAUNCH" ]]; then
+    if [[ "$CONFIG_EXPLICIT" == true || ( "$COLLAB_EXPLICIT" == true && "$COLLAB_CLI" == true ) || "$PROFILE_EXPLICIT" == true || "$START_APP_EXPLICIT" == true ]]; then
+      die '--application-launch cannot combine legacy config, profile, collab, or start-app overrides'
+    fi
+    # Application workloads use their image configuration. Host/user Notty
+    # defaults must not add services, role profiles, or config-file authority.
+    CONFIG_PATH=''
+    COLLAB_ENABLED=false
+    START_APP=false
+  else
+    case "$NET_COMMAND" in
     learn)
       resolve_runtime_config
       ensure_collab_profile
@@ -3940,12 +4514,16 @@ if [[ "$NET_WORKFLOW" == "true" ]]; then
         ensure_collab_profile
       fi
       ;;
-  esac
+    esac
+  fi
   delegate_net_to_nosh_guard
   exit $?
 fi
 if [[ "$COMMAND" == "set-login-password" && "$SECURITY_MODE" != "legacy" ]]; then
   die 'set-login-password is available only for legacy Nosh containers; guarded runners do not accept container login passwords'
+fi
+if [[ -n "$SERVICE_PROFILE_DIR" && "$SECURITY_MODE" != "audit" ]]; then
+  die '--service-profile-dir requires --security-mode audit'
 fi
 if [[ "$COMMAND" == "start" || "$COMMAND" == "recreate" ]]; then
   case "$SECURITY_MODE" in
@@ -3963,11 +4541,30 @@ case "$COMMAND" in
     ;;
 esac
 if [[ -z "$NAME" ]]; then
-  NAME="nosh-$(sanitize_name_part "$(basename "$WORKDIR")")$WORKLOAD_SUFFIX"
+  NAME="$(sanitize_name_part "$(basename "$WORKDIR")")"
+fi
+if [[ "$COMMAND" == start || "$COMMAND" == attach || "$COMMAND" == recreate ]]; then
+  INSPECTION_SELECTION+=(--workdir "$WORKDIR" --phase "$WORKLOAD")
+  inspection_resolution="$(python3 -I -S "$REPO_ROOT/scripts/nosh-inspection.py" resolve "${INSPECTION_SELECTION[@]}")" || exit $?
+  if [[ -n "$inspection_resolution" ]]; then
+    INSPECTION_FINGERPRINT="${inspection_resolution%%$'\n'*}"
+    INSPECTION_CONFIG="${inspection_resolution#*$'\n'}"
+    INSPECTION_ARGS+=(--inspection-json "$INSPECTION_CONFIG")
+    [[ "$SECURITY_MODE" == legacy ]] || die 'Runtime HTTP inspection requires an ordinary DEV/RUN start; use the profiling HTTPS option for learning.'
+  fi
+elif (( ${#INSPECTION_SELECTION[@]} )); then
+  die 'HTTP inspection overrides require a DEV/RUN start, attach or recreate'
 fi
 if [[ "$SECURITY_MODE" != "legacy" ]]; then
   delegate_to_nosh_guard
   exit $?
+fi
+if [[ "$WORKLOAD" == dev && "$RESUME_CODEX" != true && "$DETACH" != true && ( "$COMMAND" == start || "$COMMAND" == attach || "$COMMAND" == recreate ) ]]; then
+  default_session_args=(--default-json --workdir "$WORKDIR")
+  [[ "$SHELL_SESSION" != true ]] || default_session_args+=(--shell)
+  default_session_json="$(python3 -I -S "$SCRIPT_DIR/nosh-dev-session.py" "${default_session_args[@]}")" || exit $?
+  mapfile -d '' -t DEFAULT_DEV_COMMAND < <(python3 -I -S -c \
+    'import json,sys; sys.stdout.buffer.write(b"".join(s.encode()+b"\0" for s in json.loads(sys.argv[1])))' "$default_session_json")
 fi
 if [[ "$COMMAND" != "set-login-password" ]]; then
   if [[ "$OTP_ENABLED" == "true" && -z "$OTP" ]]; then
@@ -3985,8 +4582,10 @@ case "$COMMAND" in
     attach_container
     ;;
   stop)
-    if [[ "$DRY_RUN" == "true" ]] || container_exists "$NAME"; then
-      docker_cmd stop "$NAME"
+    if [[ "$DRY_RUN" != true ]] && is_paired_container; then
+      python3 -I -S "$REPO_ROOT/scripts/nosh-pair.py" stop --name "$NAME" --workdir "$WORKDIR"
+    elif [[ "$DRY_RUN" == "true" ]] || container_exists "$NAME"; then
+      docker_cmd stop --time 20 "$NAME"
     else
       printf 'Container does not exist: %s\n' "$NAME"
     fi

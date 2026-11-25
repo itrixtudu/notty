@@ -869,3 +869,48 @@ test('validators reject unknown fields and every review JSON schema is strict JS
   assert.match('2001:db8::1', httpHostPattern);
   assert.doesNotMatch('[2001:db8::1]', httpHostPattern);
 });
+
+
+test('network addressing choices bind decisions and allow several exact IPs but never mixed modes', async () => {
+  const fixture = await createFixture();
+  const group = fixture.core.createStableId('network-choice', { destination: 'registry.npmjs.org' });
+  const proposalFor = (peer, mode) => {
+    const input = structuredClone(fixture.proposal);
+    delete input.id;
+    input.intent.peer = peer;
+    input.networkChoiceGroupId = group;
+    input.networkChoiceMode = mode;
+    return fixture.core.createPolicyProposal(input);
+  };
+  const dns = proposalFor({ kind: 'fqdn', value: 'registry.npmjs.org' }, 'managed-dns');
+  const first = proposalFor({ kind: 'ipv4-cidr', value: '203.0.113.1/32' }, 'observed-ip');
+  const second = proposalFor({ kind: 'ipv4-cidr', value: '203.0.113.2/32' }, 'observed-ip');
+  assert.throws(() => proposalFor({ kind: 'ipv4-cidr', value: '203.0.113.0/24' }, 'observed-ip'), /exact address/);
+  assert.throws(() => proposalFor({ kind: 'fqdn', value: '*.npmjs.org' }, 'managed-dns'), /exact hostname/);
+  const graph = structuredClone(fixture.graph);
+  graph.proposals = [...graph.proposals, dns, first, second].sort((a, b) => a.id.localeCompare(b.id));
+  graph.contentDigest = fixture.core.computeSemanticGraphContentDigest(graph);
+  const decisions = accepted => graph.proposals.map(proposal => ({
+    proposalId: proposal.id, disposition: accepted.includes(proposal.id) ? 'accept' : 'reject',
+    rationale: 'Explicitly reviewed addressing mode.',
+  }));
+  assert.throws(() => fixture.core.createDecisionSet({
+    graph, reviewer: 'reviewer', decisions: decisions([dns.id, first.id]), createdAt: CREATED_AT,
+  }), /mixed DNS\/IP modes/);
+  const selected = fixture.core.createDecisionSet({
+    graph, reviewer: 'reviewer', decisions: decisions([first.id, second.id]), createdAt: CREATED_AT,
+  });
+  const policy = fixture.core.createPolicyIR({ graph, decisionSet: selected, createdAt: CREATED_AT });
+  assert.equal(policy.rules.length, 2);
+  assert.ok(policy.rules.every(rule => rule.networkChoiceGroupId === group && rule.networkChoiceMode === 'observed-ip'));
+  fixture.core.validatePolicyIR(policy);
+  const tampered = structuredClone(policy);
+  tampered.rules[0].networkChoiceMode = 'managed-dns';
+  assert.throws(() => fixture.core.validatePolicyIR(tampered), /mixed DNS\/IP modes|exact hostname/);
+  const dnsDecisions = fixture.core.createDecisionSet({
+    graph, reviewer: 'reviewer', decisions: decisions([dns.id]), createdAt: CREATED_AT,
+  });
+  const dnsPolicy = fixture.core.createPolicyIR({ graph, decisionSet: dnsDecisions, createdAt: CREATED_AT });
+  assert.equal(dnsPolicy.rules[0].networkChoiceMode, 'managed-dns');
+  assert.notEqual(dnsPolicy.contentDigest, policy.contentDigest);
+});

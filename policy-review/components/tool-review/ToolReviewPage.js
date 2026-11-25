@@ -1,3 +1,4 @@
+import { reviewUrl } from '../../modules/setup/reviewUrl';
 import { LIMITATIONS } from '../../modules/tool-review/environment';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createDraftAutosaver } from '../../modules/policy-review/draftAutosave';
@@ -19,8 +20,8 @@ function download(value, filename) {
 }
 
 async function request(token, document) {
-    const response = await fetch('/api/tool-review', { method: document ? 'POST' : 'GET', cache: 'no-store',
-        credentials: 'same-origin', headers: { Authorization: `Bearer ${token}`, ...(document ? { 'Content-Type': 'application/json' } : {}) },
+    const response = await fetch(reviewUrl('/api/tool-review'), { method: document ? 'POST' : 'GET', cache: 'no-store',
+        credentials: 'same-origin', headers: { 'X-Nosh-Setup': '1', Authorization: `Bearer ${token}`, ...(document ? { 'Content-Type': 'application/json' } : {}) },
         ...(document ? { body: JSON.stringify(document) } : {}) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Review request failed.');
@@ -62,7 +63,7 @@ export default function ToolReviewPage() {
         try {
             if (incoming) {
                 sessionStorage.setItem('nosh-tool-review-token', incoming);
-                window.history.replaceState(null, '', window.location.pathname);
+                window.history.replaceState(null, '', window.location.pathname + window.location.search);
             }
             token.current = incoming || sessionStorage.getItem('nosh-tool-review-token') || '';
         } catch { token.current = incoming || ''; }

@@ -1,4 +1,5 @@
 import { browserSha256Digest, POLICY_REVIEW_TARGETS } from './semanticGraph.js';
+import { mixedNetworkChoice } from './networkChoice.js';
 
 export const reviewSnapshot = state => ({
     kind: 'NoshPolicyReviewDraft',
@@ -42,6 +43,9 @@ export function validateReviewDraft(document, graph) {
             }
         }
     }
+    if (mixedNetworkChoice(graph.proposals, document.decisions)) {
+        throw new Error('Saved review accepts mixed DNS/IP modes for one destination');
+    }
     return document;
 }
 
@@ -67,6 +71,10 @@ export async function validateSavedDecisionSet(document, graph) {
         }
     }
     const { contentDigest, decisionSetId, ...payload } = document;
+    if (mixedNetworkChoice(graph.proposals, Object.fromEntries(
+        document.decisions.map(decision => [decision.proposalId, decision])))) {
+        throw new Error('DecisionSet accepts mixed DNS/IP modes for one destination');
+    }
     if (contentDigest !== await browserSha256Digest(payload)
         || decisionSetId !== `decision-set:${(await browserSha256Digest(contentDigest)).slice(7)}`) {
         throw new Error('DecisionSet digest does not match its contents');
@@ -97,6 +105,8 @@ export function endpointRows(graph) {
         const peer = proposal.intent.peer;
         return {
             proposal, id: proposal.id, names,
+            networkChoiceGroupId: proposal.networkChoiceGroupId,
+            networkChoiceMode: proposal.networkChoiceMode,
             address: peer.value,
             protocol: proposal.intent.transport?.protocol || 'any',
             ports: proposal.intent.transport?.ports || [],

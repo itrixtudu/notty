@@ -2,12 +2,14 @@
 """Disposable, opt-in QEMU integration environment. Python standard library only."""
 
 import argparse
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -23,6 +25,8 @@ from datetime import datetime, timezone
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPOSITORY / 'lib'))
+from nosh import qemu_cache, qemu_paths
 MANIFEST = REPOSITORY / "config/qemu-test.json"
 GUEST_HOME = "/home/noshqemu"
 REQUIRED_TOOLS = ("qemu-system-x86_64", "qemu-img", "cloud-localds", "ssh",
@@ -35,9 +39,11 @@ GUEST_MAC = "52:54:00:12:34:56"
 
 
 class HarnessError(Exception):
-    def __init__(self, message, status=1):
+    def __init__(self, message, status=1, log_path=None, exit_code=None):
         super().__init__(message)
         self.status = status
+        self.log_path = str(log_path) if log_path else None
+        self.exit_code = exit_code
 
 
 def sha256_file(path):
@@ -116,25 +122,76 @@ def start_process(argv, **kwargs):
     return proc
 
 
-def run_command(argv, timeout, cwd=None, log_path=None):
+def stream_progress(proc, log, timeout, on_line):
+    """Spool every byte, but only retain bounded lines for progress callbacks."""
+    deadline = time.monotonic() + timeout
+    pending = b""
+    dropping = False
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            if not selector.select(remaining):
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                if pending and not dropping:
+                    on_line(pending.decode("utf-8", errors="replace"))
+                break
+            log.write(chunk)
+            log.flush()
+            pieces = chunk.split(b"\n")
+            for index, piece in enumerate(pieces):
+                if not dropping:
+                    if len(pending) + len(piece) > 8192:
+                        pending, dropping = b"", True
+                    else:
+                        pending += piece
+                if index < len(pieces) - 1:
+                    if not dropping:
+                        on_line(pending.decode("utf-8", errors="replace"))
+                    pending, dropping = b"", False
+        proc.wait(timeout=max(0, deadline - time.monotonic()))
+
+
+def forward_progress(line, backend=None):
+    # Only harness-generated status lines, never arbitrary build output or paths.
+    if re.fullmatch(r"(?:qemu-test: stage|profile-matrix: check) [a-z0-9-]+: "
+                    r"(?:running|passed|failed|blocked|interrupted)(?: \([0-9.]+s\))?", line):
+        if backend:
+            line = f"profile-matrix: {backend} {line.split(': ', 1)[1]}"
+        print(line, flush=True)
+
+
+def run_command(argv, timeout, cwd=None, log_path=None, env=None, on_line=None):
+    if on_line is not None and log_path is None:
+        raise ValueError("progress forwarding requires a log path")
     log_path = Path(os.path.abspath(log_path)) if log_path else None
     log = open(log_path, "ab") if log_path else None
     proc = None
     try:
-        proc = start_process(argv, cwd=cwd, stdin=subprocess.DEVNULL,
-                             stdout=log or subprocess.PIPE, stderr=subprocess.STDOUT)
-        output, _ = proc.communicate(timeout=timeout)
+        proc = start_process(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE if on_line else log or subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
+        if on_line:
+            stream_progress(proc, log, timeout, on_line)
+            output = b""
+        else:
+            output, _ = proc.communicate(timeout=timeout)
         if proc.returncode:
             detail = (f"see {log_path}" if log_path else
                       (output or b"").decode("utf-8", errors="replace")[-2000:])
             raise HarnessError(f"{Path(str(argv[0])).name} exited {proc.returncode}: {detail}",
-                               2 if proc.returncode == 2 else 1)
+                               2 if proc.returncode == 2 else 1, log_path, proc.returncode)
         return subprocess.CompletedProcess(argv, proc.returncode, output or b"", b"")
     except subprocess.TimeoutExpired as error:
         if proc:
             terminate_process(proc)
         detail = f"; see {log_path}" if log_path else ""
-        raise HarnessError(f"command timed out after {timeout}s: {Path(str(argv[0])).name}{detail}") from error
+        raise HarnessError(f"command timed out after {timeout}s: {Path(str(argv[0])).name}{detail}",
+                           log_path=log_path) from error
     except BaseException:
         if proc:
             terminate_process(proc)
@@ -171,6 +228,15 @@ def download_image(image, cache_dir):
         return target
     finally:
         partial.unlink(missing_ok=True)
+
+
+@contextmanager
+def cached_image(image):
+    cache = qemu_cache.directory()
+    with qemu_cache.lease(cache) as lease_fd:
+        with qemu_cache.lease(cache, exclusive=True, name='.download.lock'):
+            path = download_image(image, cache)
+        yield path, lease_fd
 
 
 def git(repo, *args):
@@ -249,13 +315,16 @@ Examples:
   ./scripts/qemu-test.sh run --suite full --baseline-ref <previous-commit>
 """)
     parser.add_argument("command", choices=("doctor", "run"))
-    parser.add_argument("--suite", choices=("smoke", "full"), default="smoke")
+    parser.add_argument("--suite", choices=("smoke", "full", "matrix"), default="smoke")
+    parser.add_argument("--matrix-manifest", type=Path, help="seeded case manifest, required by matrix")
     parser.add_argument("--ref", default="HEAD")
     parser.add_argument("--baseline-ref")
     parser.add_argument("--accel", choices=("kvm", "tcg"), default="kvm")
     parser.add_argument("--cpus", type=int, default=4)
-    parser.add_argument("--memory-mib", type=int, default=8192)
+    parser.add_argument("--memory-mib", type=int, default=4096)
     parser.add_argument("--disk-gib", type=int, default=64)
+    parser.add_argument("--runtime-dir", type=Path, default=Path(tempfile.gettempdir()),
+                        help="existing directory for disposable VM disks (default: system temp directory)")
     parser.add_argument("--boot-timeout", type=int)
     parser.add_argument("--timeout", type=int, default=7200, help="per-stage deadline in seconds")
     parser.add_argument("--output-dir", type=Path, default=REPOSITORY / ".release-audit/qemu")
@@ -263,6 +332,10 @@ Examples:
     args.quickstart = not argv
     if args.command == "run" and args.suite == "full" and not args.baseline_ref:
         parser.error("--suite full requires --baseline-ref")
+    if args.command == "run" and args.suite == "matrix" and not args.matrix_manifest:
+        parser.error("--suite matrix requires --matrix-manifest")
+    if args.matrix_manifest and args.suite != "matrix":
+        parser.error("--matrix-manifest requires --suite matrix")
     for name in ("cpus", "memory_mib", "disk_gib", "timeout"):
         if getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be positive")
@@ -387,10 +460,10 @@ class Guest:
                 "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=5",
                 "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
 
-    def ssh(self, argv, timeout=None, log_path=None):
+    def ssh(self, argv, timeout=None, log_path=None, on_line=None):
         return run_command(["ssh", *self.ssh_options(), "-p", str(self.port),
                             "noshqemu@127.0.0.1", shlex.join([str(item) for item in argv])],
-                           timeout or self.args.timeout, log_path=log_path)
+                           timeout or self.args.timeout, log_path=log_path, on_line=on_line)
 
     def copy(self, source, target, download=False, timeout=None):
         remote = f"noshqemu@127.0.0.1:{target}"
@@ -463,9 +536,13 @@ class Guest:
     def action(self, action, repo="candidate"):
         log_path = self.run_dir / (action + "-" + repo + ".log")
         print_log_hint(f"{action} ({repo})", log_path)
-        self.ssh(["bash", GUEST_HOME + "/harness/guest.sh", action,
+        timeout = self.args.timeout
+        if action == "matrix":
+            timeout *= len(json.loads(self.args.matrix_manifest.read_text())["cases"]) * 6 + 1
+        self.ssh(["env", f"NOSH_MATRIX_TIMEOUT={self.args.timeout}", "bash", GUEST_HOME + "/harness/guest.sh", action,
                   GUEST_HOME + "/" + repo, GUEST_HOME + "/results"],
-                 log_path=log_path)
+                 log_path=log_path, timeout=timeout,
+                 on_line=forward_progress if action == "matrix" else None)
 
     def close(self):
         if self.proc:
@@ -474,6 +551,24 @@ class Guest:
         if self.qemu_log:
             self.qemu_log.close()
             self.qemu_log = None
+
+
+def require_storage(requirements):
+    """Combine budgets on the same filesystem; sparse VM disks still need backing space."""
+    filesystems = {}
+    for path, required in requirements:
+        path = Path(path).resolve(strict=True)
+        if not path.is_dir():
+            raise HarnessError(f"storage directory is not a directory: {path}", 2)
+        filesystem = filesystems.setdefault(path.stat().st_dev, {"path": path, "required": 0})
+        filesystem["required"] += required
+    for filesystem in filesystems.values():
+        path, required = filesystem["path"], filesystem["required"]
+        free = shutil.disk_usage(path).free
+        if free < required:
+            raise HarnessError(f"insufficient free space on {path}: {free / 1024**3:.1f} GiB available, "
+                               f"{required / 1024**3:.1f} GiB required; free space or select "
+                               "--runtime-dir/--output-dir on a larger filesystem", 2)
 
 
 def execute(args, manifest):
@@ -487,12 +582,14 @@ def execute(args, manifest):
     runtime = None
     guest = None
     result = 1
+    leases = ExitStack()
+    run_fd = leases.enter_context(qemu_cache.lease(run_dir, exclusive=True, name='.run.lock'))
 
     def save():
         (run_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
 
     def stage(name, callback):
-        print(f"qemu-test: {name}", flush=True)
+        print(f"qemu-test: stage {name}: running", flush=True)
         entry = {"name": name, "status": "running"}
         report["stages"].append(entry)
         started = time.monotonic()
@@ -503,10 +600,21 @@ def execute(args, manifest):
             return value
         except HarnessError as error:
             entry.update(status="blocked" if error.status == 2 else "failed", error=str(error))
+            if error.log_path:
+                entry["log"] = error.log_path
+            if error.exit_code is not None:
+                entry["exitCode"] = error.exit_code
+            raise
+        except KeyboardInterrupt:
+            entry.update(status="interrupted", error="interrupted")
+            raise
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            entry.update(status="failed", error=str(error))
             raise
         finally:
             entry["seconds"] = round(time.monotonic() - started, 3)
             save()
+            print(f"qemu-test: stage {name}: {entry['status']} ({entry['seconds']}s)", flush=True)
 
     try:
         readiness = doctor(args)
@@ -515,7 +623,13 @@ def execute(args, manifest):
             raise HarnessError("host prerequisites missing: " + ", ".join(
                 item["name"] for item in readiness["checks"] if not item["ok"]), 2)
         report["qemuVersion"] = run_command(["qemu-system-x86_64", "--version"], 15).stdout.decode().strip()
-        runtime = Path(tempfile.mkdtemp(prefix="notty-qemu-"))
+        stage("storage-preflight", lambda: require_storage([
+            (args.runtime_dir, (args.disk_gib * (2 if args.suite == "full" else 1) + 4) * 1024**3),
+            (output, 2 * 1024**3),
+        ]))
+        runtime, runtime_record = qemu_paths.new_runtime(args.runtime_dir, 'notty-qemu-')
+        (run_dir / 'runtime.json').write_text(json.dumps(runtime_record) + '\n')
+        (run_dir / 'runtime.json').chmod(0o600)
         guest = Guest(args, manifest, run_dir, runtime)
         save()
         print(f"qemu-test: report: {run_dir / 'report.json'}", flush=True)
@@ -535,7 +649,27 @@ def execute(args, manifest):
             report["harnessFiles"][f"scripts/qemu/{name}"] = sha256_file(staged_harness / name)
         report["harnessFiles"]["scripts/qemu/harness.py"] = sha256_file(Path(__file__))
         report["harnessFiles"]["scripts/qemu-test.sh"] = sha256_file(REPOSITORY / "scripts/qemu-test.sh")
-        image = stage("download-image", lambda: download_image(manifest["image"], output / "cache"))
+        if args.suite == "matrix":
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("matrix_common", REPOSITORY / "scripts/profile-matrix/common.py")
+            common = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(common)
+            try:
+                cases = common.validate_manifest(json.loads(args.matrix_manifest.read_text()))
+            except common.Error as error:
+                raise HarnessError(str(error), 2) from error
+            if cases["commit"] != refs["candidate"]:
+                raise HarnessError("matrix manifest and candidate commit differ", 2)
+            (staged_harness / "matrix-manifest.json").write_text(json.dumps(cases) + "\n")
+            report["harnessFiles"]["matrix-manifest.json"] = sha256_file(staged_harness / "matrix-manifest.json")
+            report["matrix"] = cases
+            shutil.copytree(REPOSITORY / "scripts/profile-matrix", staged_harness / "profile-matrix",
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            for source in sorted((staged_harness / "profile-matrix").rglob("*")):
+                if source.is_file():
+                    report["harnessFiles"][str(source.relative_to(staged_harness))] = sha256_file(source)
+        image, cache_fd = stage("download-image", lambda: leases.enter_context(cached_image(manifest['image'])))
+        guest.inherited_fds = (run_fd, cache_fd)
         info = json.loads(run_command(["qemu-img", "info", "--output=json", image], 60).stdout)
         if info.get("format") != "qcow2" or info.get("backing-filename"):
             raise HarnessError("base image must be a standalone qcow2 disk")
@@ -566,6 +700,8 @@ def execute(args, manifest):
             stage("boot-for-upgrade", guest.boot)
         stage("candidate-install", lambda: guest.action("install"))
         stage("smoke", lambda: guest.action("smoke"))
+        if args.suite == "matrix":
+            stage("matrix", lambda: guest.action("matrix"))
         if args.suite == "full":
             stage("full", lambda: guest.action("full"))
             stage("daemon-restart", lambda: guest.ssh(["sudo", "systemctl", "restart", "nosh-guardd.service"]))
@@ -599,37 +735,54 @@ def execute(args, manifest):
             if report["status"] != "passed" and guest.proc and guest.proc.poll() is None:
                 try:
                     guest.copy(run_dir / "guest-failure", GUEST_HOME + "/results", download=True, timeout=60)
-                except (HarnessError, OSError):
-                    pass
+                except (HarnessError, OSError, subprocess.SubprocessError) as error:
+                    report["exportError"] = str(error)
             try:
                 guest.close()
             except (HarnessError, OSError, subprocess.SubprocessError) as error:
                 report["cleanupError"] = str(error)
                 report["status"], result = "failed", 1
         if runtime:
-            # Never export seed disks, keys, source bundles, or VM disks.
-            secrets = []
-            for name in ("identity", "guest-host"):
-                key = runtime / name
-                if key.is_file():
-                    secrets.extend(key.read_text().splitlines()[1:-1])
-            for name in ("serial.log", "qemu.log"):
-                source = runtime / name
-                if source.is_file():
-                    text = source.read_text(errors="replace")
-                    for secret in secrets:
-                        text = text.replace(secret, "[redacted]")
-                    (run_dir / name).write_text(text)
-            shutil.rmtree(runtime)
+            try:
+                export_runtime_logs(runtime, run_dir)
+            except OSError as error:
+                report["diagnosticError"] = str(error)
+                report["status"], result = "failed", 1
+            finally:
+                # A full results filesystem must never strand a multi-GB VM disk.
+                try:
+                    qemu_paths.cleanup_runtime(runtime_record, ('notty-qemu-',))
+                    (run_dir / 'runtime.json').unlink(missing_ok=True)
+                except OSError as error:
+                    report["cleanupError"] = str(error)
+                    report["status"], result = "failed", 1
+        leases.close()
         save()
         if report.get("error"):
             print(f"qemu-test: {report['error']}", file=sys.stderr, flush=True)
         if report.get("host", {}).get("status") == "blocked":
             print(f"qemu-test: {report['host']['hint']}", file=sys.stderr, flush=True)
-        if report.get("cleanupError"):
-            print(f"qemu-test: cleanup failed: {report['cleanupError']}", file=sys.stderr, flush=True)
+        for field in ("exportError", "diagnosticError", "cleanupError"):
+            if report.get(field):
+                print(f"qemu-test: {field}: {report[field]}", file=sys.stderr, flush=True)
         print(f"qemu-test: {report['status']}; report: {run_dir / 'report.json'}", flush=True)
     return result
+
+
+def export_runtime_logs(runtime, run_dir):
+    # Never export seed disks, keys, source bundles, or VM disks.
+    secrets = []
+    for name in ("identity", "guest-host"):
+        key = runtime / name
+        if key.is_file():
+            secrets.extend(key.read_text().splitlines()[1:-1])
+    for name in ("serial.log", "qemu.log"):
+        source = runtime / name
+        if source.is_file():
+            text = source.read_text(errors="replace")
+            for secret in secrets:
+                text = text.replace(secret, "[redacted]")
+            (run_dir / name).write_text(text)
 
 
 def main(argv=None):

@@ -6,9 +6,35 @@ const test = require('node:test');
 const repository = path.resolve(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(repository, file), 'utf8');
 
+test('Debian package requires each registered capability and the source selector', () => {
+  const builder = read('scripts/build/build-nosh-deb-container.sh');
+  for (const entry of JSON.parse(read('config/nosh-capabilities.json')).capabilities) {
+    assert.ok(builder.includes(entry.dockerfile));
+    assert.ok(fs.existsSync(path.join(repository, entry.dockerfile)));
+  }
+  for (const source of ['scripts/nosh-source.sh', 'scripts/nosh_compose.py', 'config/nosh-durdraw-requirements.txt',
+    'lib/nosh/setup/host.py',
+    'config/nosh-host-schema.json',
+    'scripts/nosh-status.py', 'scripts/nosh-detail.py', 'scripts/nosh-setup.py', 'scripts/nosh-setup-web.py', 'lib/nosh/setup/web_host.py', 'lib/nosh/setup/web_backend.py', 'lib/nosh/setup/web_reviews.py', 'docker/Dockerfile.nosh-setup', 'lib/nosh/setup/model.py',
+    'scripts/nosh-install.py', 'scripts/install-nosh-launchers.sh', 'scripts/nosh-refresh.py',
+    'lib/nosh/refresh.py', 'lib/nosh/refresh_install.py', 'lib/nosh/refresh_project.py',
+    'lib/nosh/refresh_runtime.py', 'lib/nosh/maintenance.py', 'lib/nosh/schema_changes.py',
+    'lib/guardd/workspace-maintenance.js', 'config/nosh-schema-changes.json',
+    'lib/nosh/setup/docker.py', 'lib/nosh/setup/actions.py', 'lib/nosh/setup/state.py',
+    'lib/nosh/setup/policy_library.py', 'lib/nosh/setup/workflow.py',
+    'scripts/nosh-setup-build-observe.py',
+    'scripts/nosh-audit-broker.mjs', 'scripts/nosh-audit-codex.mjs', 'scripts/nosh-qemu-audit.mjs',
+    'scripts/qemu/session.py', 'lib/audit/payload-chunks.js', 'lib/audit/record.js',
+    'lib/auditClient.cjs', 'lib/auditClient.js', 'lib/auditHttpApi.js', 'lib/codexAuditSource.js',
+    'lib/guardd/audit-ledger.js', 'lib/guardd/audit-network-evidence.js',
+    'lib/guardd/audit-server.js', 'pages/audit.js', 'styles/Audit.module.css']) {
+    assert.ok(builder.includes(source));
+  }
+});
+
 test('Debian package builder keeps compilation and packaging in Docker', () => {
-  const host = read('scripts/build-nosh-deb.sh');
-  const dockerfile = read('Dockerfile.nosh-deb');
+  const host = read('scripts/build/build-nosh-deb.sh');
+  const dockerfile = read('docker/Dockerfile.nosh-deb');
   assert.match(host, /build-nosh-guard-host-bundle\.sh/);
   assert.match(host, /docker build/);
   assert.match(host, /docker run/);
@@ -23,10 +49,12 @@ test('Debian package builder keeps compilation and packaging in Docker', () => {
 });
 
 test('Debian lifecycle preserves state on remove and purges only explicitly', () => {
-  const builder = read('scripts/build-nosh-deb-container.sh');
+  const builder = read('scripts/build/build-nosh-deb-container.sh');
   assert.match(builder, /Package: notty-nosh/);
   assert.match(builder, /Version: \$DEB_VERSION/);
   assert.match(builder, /Architecture: amd64/);
+  assert.match(builder, /X-Nosh-Target-Os: ubuntu:24\.04/);
+  assert.match(builder, /X-Nosh-Target-Kernel: \$BUILD_KERNEL_RELEASE/);
   assert.match(builder, /\/usr\/lib\/notty\/nosh/);
   assert.match(builder, /\/usr\/lib\/systemd\/system/);
   assert.match(builder, /this package was built for kernel/);
@@ -39,7 +67,7 @@ test('Debian lifecycle preserves state on remove and purges only explicitly', ()
 });
 
 test('Debian staging assigns dpkg-compatible control and payload modes', () => {
-  const builder = read('scripts/build-nosh-deb-container.sh');
+  const builder = read('scripts/build/build-nosh-deb-container.sh');
   assert.match(builder, /install -d -m 0755 \/work\/pkg \/work\/pkg\/DEBIAN/);
   assert.match(builder, /install -d -m 0750 "\$PKG\/etc\/nosh-guard"/);
   assert.match(builder, /chmod 0644 "\$PKG\/DEBIAN\/control" "\$PKG\/DEBIAN\/conffiles"/);
@@ -60,6 +88,6 @@ test('CLI exposes safe uninstall and never makes yes imply purge', () => {
   assert.match(uninstall, /--user-only/);
   assert.match(uninstall, /--purge-config/);
   assert.match(uninstall, /--purge-state/);
-  assert.doesNotMatch(uninstall, /YES=true[^\n]*PURGE_(?:CONFIG|STATE)=true/);
+  assert.doesNotMatch(uninstall, /--yes\)[^\n]*PURGE_(?:CONFIG|STATE)=true/);
   assert.match(uninstall, /foreign launcher/);
 });

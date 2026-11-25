@@ -2,6 +2,7 @@
 """Offline QEMU harness tests, run by the Docker-only package test suite."""
 
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -17,6 +18,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 
@@ -66,6 +68,18 @@ class DownloadTests(TemporaryDirectoryTest):
         self.assertEqual(downloaded.read_bytes(), self.contents)
         with patch('urllib.request.urlopen', side_effect=AssertionError('cache should be offline')):
             self.assertEqual(HARNESS.download_image(self.image, self.cache), downloaded)
+
+    def test_sessions_and_test_runs_share_one_leased_base_image(self):
+        with patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.cache)}):
+            with patch('urllib.request.urlopen', return_value=self.response(self.contents)) as request:
+                with HARNESS.cached_image(self.image) as (first, descriptor):
+                    self.assertGreaterEqual(os.fstat(descriptor).st_ino, 1)
+            request.assert_called_once()
+            with patch('urllib.request.urlopen', side_effect=AssertionError('cached image must be offline')):
+                with HARNESS.cached_image(self.image) as (second, descriptor):
+                    self.assertEqual(first, second)
+                    self.assertEqual(second.read_bytes(), self.contents)
+            self.assertEqual(len(list(self.cache.rglob('*.qcow2'))), 1)
 
     def test_corrupt_download_fails_without_retaining_unverified_image(self):
         with patch('urllib.request.urlopen', return_value=self.response(b'corrupt download')), \
@@ -218,6 +232,83 @@ class CommandTests(TemporaryDirectoryTest):
         self.assertIsNotNone(started_processes[0].poll(), 'timeout left the command running')
         self.assertTrue(started_processes[0]._nosh_qemu_closed)
 
+    def test_progress_is_delivered_before_exit_and_raw_log_is_complete(self):
+        log = self.directory / 'progress output.log'
+        receipt = self.directory / 'progress-received'
+        line = 'profile-matrix: check r1-base-ordinary-build: running'
+        code = (
+            'import pathlib, sys, time; '
+            'print("private build output", flush=True); '
+            f'print({line!r}, flush=True); '
+            'receipt = pathlib.Path(sys.argv[1]); '
+            'deadline = time.monotonic() + 3; '
+            '\nwhile not receipt.exists() and time.monotonic() < deadline: time.sleep(0.01)\n'
+            'assert receipt.exists(), "callback did not run before process exit"; '
+            'sys.stdout.buffer.write(b"x" * 100000 + b"\\n" + b"\\xffpartial"); '
+            'sys.stdout.flush()'
+        )
+        seen = []
+
+        def progress(value):
+            seen.append(value)
+            HARNESS.forward_progress(value, 'qemu')
+            if value == line:
+                receipt.touch()
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = HARNESS.run_command([sys.executable, '-c', code, str(receipt)],
+                                          timeout=5, log_path=log, on_line=progress)
+        self.assertEqual(result.stdout, b'')
+        self.assertEqual(seen, ['private build output', line, '\ufffdpartial'])
+        self.assertEqual(output.getvalue(),
+                         'profile-matrix: qemu check r1-base-ordinary-build: running\n')
+        self.assertEqual(log.read_bytes(), b'private build output\n' + line.encode() + b'\n'
+                         + b'x' * 100000 + b'\n\xffpartial')
+
+    def test_streamed_failures_and_timeouts_keep_metadata_and_terminate_children(self):
+        log = self.directory / 'progress.log'
+        with self.assertRaises(HARNESS.HarnessError) as raised:
+            HARNESS.run_command([sys.executable, '-c', 'raise SystemExit(127)'],
+                                timeout=5, log_path=log, on_line=lambda _: None)
+        self.assertEqual(raised.exception.exit_code, 127)
+        self.assertEqual(raised.exception.log_path, str(log))
+        pid_path = self.directory / 'stream-child.pid'
+        self.addCleanup(self.stop_child_if_needed, pid_path)
+        code = ('import pathlib, subprocess, sys, time; '
+                'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]); '
+                'pathlib.Path(sys.argv[1]).write_text(str(child.pid)); '
+                'print("started", flush=True); time.sleep(60)')
+        with self.assertRaises(HARNESS.HarnessError) as raised:
+            HARNESS.run_command([sys.executable, '-c', code, str(pid_path)], timeout=0.5,
+                                log_path=log, on_line=lambda _: None)
+        self.assertEqual(raised.exception.log_path, str(log))
+        self.assertIsNone(raised.exception.exit_code)
+        self.assertFalse(self.process_is_running(int(pid_path.read_text())))
+
+    def test_progress_filter_does_not_forward_arbitrary_or_controlled_output(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            for line in ('qemu-test: watch install in another terminal:', 'private output',
+                         'profile-matrix: check foo: passed\x1b[2J',
+                         'qemu-test: stage boot: passed (1.25s)'):
+                HARNESS.forward_progress(line, 'qemu')
+        self.assertEqual(output.getvalue(), 'profile-matrix: qemu stage boot: passed (1.25s)\n')
+
+    def test_stream_interruption_stops_owned_process(self):
+        pid_path = self.directory / 'stream.pid'
+        code = ('import os, pathlib, sys, time; '
+                'pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); '
+                'print("ready", flush=True); time.sleep(60)')
+
+        def interrupt(_):
+            raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            HARNESS.run_command([sys.executable, '-c', code, str(pid_path)], timeout=5,
+                                log_path=self.directory / 'interrupted.log', on_line=interrupt)
+        self.assertFalse(self.process_is_running(int(pid_path.read_text())))
+
     def test_termination_does_not_touch_an_unrelated_process_group(self):
         owned = HARNESS.start_process([sys.executable, '-c', 'import time; time.sleep(60)'])
         unrelated = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
@@ -264,6 +355,38 @@ print('caller survived')
         process.wait(timeout=5)
 
 
+class LeanRuntimeProbeTests(unittest.TestCase):
+    def test_guest_probe_uses_python_without_environment_proxies(self):
+        source = (ROOT / 'scripts/qemu/guest.sh').read_text()
+        code = source.split('body=$(docker exec "$container" python3 -c ', 1)[1].split("'", 2)[1]
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path == '/allow' else 403)
+                self.end_headers()
+                self.wfile.write(b'fixture-endpoint')
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for endpoint, success in (('allow', True), ('deny', False)):
+                result = subprocess.run([sys.executable, '-c', code,
+                    f'http://127.0.0.1:{server.server_port}/{endpoint}'],
+                    env={**os.environ, 'http_proxy': 'http://127.0.0.1:1', 'no_proxy': '', 'NO_PROXY': ''},
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                if success:
+                    self.assertEqual(result.stdout, 'fixture-endpoint')
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+
 class ArgumentTests(TemporaryDirectoryTest):
     def test_kvm_is_default_and_tcg_requires_explicit_selection(self):
         default = HARNESS.parse_args(['run'])
@@ -303,6 +426,66 @@ class ArgumentTests(TemporaryDirectoryTest):
 
 
 class DirectoryTests(TemporaryDirectoryTest):
+    def test_storage_budget_combines_directories_on_the_same_filesystem(self):
+        output = self.directory / 'results'
+        output.mkdir()
+        with patch.object(HARNESS.shutil, 'disk_usage', return_value=SimpleNamespace(free=9 * 1024**3)), \
+                self.assertRaisesRegex(HARNESS.HarnessError, '10.0 GiB required'):
+            HARNESS.require_storage([(self.directory, 8 * 1024**3), (output, 2 * 1024**3)])
+        with patch.object(HARNESS.shutil, 'disk_usage', return_value=SimpleNamespace(free=10 * 1024**3)):
+            HARNESS.require_storage([(self.directory, 8 * 1024**3), (output, 2 * 1024**3)])
+
+    def test_full_diagnostic_filesystem_does_not_leak_runtime_or_mask_original_error(self):
+        args = HARNESS.parse_args(['run', '--runtime-dir', str(self.directory),
+                                   '--output-dir', str(self.directory / 'results')])
+        with patch.object(HARNESS, 'doctor', return_value={'status': 'ready'}), \
+                patch.object(HARNESS, 'require_storage'), \
+                patch.object(HARNESS, 'run_command', return_value=SimpleNamespace(stdout=b'QEMU fixture')), \
+                patch.object(HARNESS, 'Guest') as guest, \
+                patch.object(HARNESS, 'prepare_git_bundle', side_effect=HARNESS.HarnessError('original failure')), \
+                patch.object(HARNESS, 'export_runtime_logs', side_effect=OSError(errno.ENOSPC, 'No space left on device')) as export, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            guest.return_value.proc = None
+            result = HARNESS.execute(args, {})
+        self.assertEqual(result, 1)
+        guest.return_value.close.assert_called_once()
+        self.assertFalse(export.call_args.args[0].exists())
+        report = json.loads(next((self.directory / 'results').glob('*/report.json')).read_text())
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['error'], 'original failure')
+        self.assertIn('No space left', report['diagnosticError'])
+
+    def test_guest_export_failure_is_recorded_without_masking_original_or_skipping_close(self):
+        args = HARNESS.parse_args(['run', '--runtime-dir', str(self.directory),
+                                  '--output-dir', str(self.directory / 'results')])
+        with patch.object(HARNESS, 'doctor', return_value={'status': 'ready'}), \
+                patch.object(HARNESS, 'require_storage'), \
+                patch.object(HARNESS, 'run_command', return_value=SimpleNamespace(stdout=b'QEMU fixture')), \
+                patch.object(HARNESS, 'Guest') as guest, \
+                patch.object(HARNESS, 'prepare_git_bundle', side_effect=HARNESS.HarnessError('original failure')), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            guest.return_value.proc.poll.return_value = None
+            guest.return_value.copy.side_effect = HARNESS.HarnessError('export failed')
+            self.assertEqual(HARNESS.execute(args, {}), 1)
+        guest.return_value.close.assert_called_once()
+        report = json.loads(next((self.directory / 'results').glob('*/report.json')).read_text())
+        self.assertEqual(report['error'], 'original failure')
+        self.assertEqual(report['exportError'], 'export failed')
+
+    def test_low_storage_stops_before_vm_creation(self):
+        args = HARNESS.parse_args(['run', '--runtime-dir', str(self.directory),
+                                   '--output-dir', str(self.directory / 'results')])
+        with patch.object(HARNESS, 'doctor', return_value={'status': 'ready'}), \
+                patch.object(HARNESS.shutil, 'disk_usage', return_value=SimpleNamespace(free=1024)), \
+                patch.object(HARNESS, 'run_command', return_value=SimpleNamespace(stdout=b'QEMU fixture')), \
+                patch.object(HARNESS, 'Guest') as guest, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(HARNESS.execute(args, {}), 2)
+        guest.assert_not_called()
+        report = json.loads(next((self.directory / 'results').glob('*/report.json')).read_text())
+        self.assertEqual(report['status'], 'blocked')
+        self.assertIn('insufficient free space', report['error'])
+
     def test_new_directory_is_private_and_reusable(self):
         path = self.directory / 'new' / 'cache'
         HARNESS.secure_directory(path)

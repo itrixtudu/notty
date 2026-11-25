@@ -18,7 +18,7 @@
   "noshL4": {
     "loaderVersion": "1",
     "evidenceSchemaVersion": 1,
-    "loaderPath": "/usr/local/libexec/nosh-guard/nosh-l4-loader",
+    "loaderPath": "/opt/notty/libexec/nosh-guard/nosh-l4-loader",
     "source": "bpf/nosh_l4"
   },
   "noshEgress": {
@@ -26,7 +26,7 @@
     "evidenceSchemaVersion": 2,
     "mapAbi": 2,
     "programAbi": 2,
-    "loaderPath": "/usr/local/libexec/nosh-guard/nosh-egress-loader",
+    "loaderPath": "/opt/notty/libexec/nosh-guard/nosh-egress-loader",
     "source": "bpf/nosh_egress"
   },
   "supplyChain": {

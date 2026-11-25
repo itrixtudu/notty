@@ -43,20 +43,21 @@ function guardCommand(result) {
     .find((line) => /(?:^|\/)nosh-guard net(?: |$)/.test(line)) || '';
 }
 
-test('init learning previews the wizard learning step with its safe defaults', (t) => {
+test('net launch forwards companion selection and rejects it for status', t => {
   const fixture = createFixture(t);
-  const result = runNosh(fixture, [
-    'init', '--step', 'learn', '--dry-run', '--workdir', fixture.workspace,
-    '--image', 'nosh:test', '--guard-prefix', '/opt/example',
-  ]);
+  const result = runNosh(fixture, ['net', 'learn', '--dry-run', '--agents', 'none',
+    '--services', 'collab,notty-mcp', '--service-image', 'trusted-service:local',
+    '--application-launch', JSON.stringify({ command: ['printf', 'literal ; $value'], workingDirectory: fixture.workspace })]);
   assert.equal(result.status, 0, output(result));
-  assert.match(result.stdout, /sudo \/opt\/example\/bin\/nosh-guard net learn/);
-  assert.match(result.stdout, /--image nosh:test/);
-  assert.match(result.stdout, /--review-output --no-start-app --no-collab/);
-  assert.doesNotMatch(result.stdout, /docker run|net enforce/);
+  assert.match(guardCommand(result), /--services collab,notty-mcp/);
+  assert.match(guardCommand(result), /--service-image trusted-service:local/);
+  assert.match(guardCommand(result), /literal ; \$value/);
+  const invalid = runNosh(fixture, ['net', 'status', '--services', 'collab', '--dry-run']);
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /not supported by nosh net status/);
 });
 
-test('init learning supports the installed symlink, preserves literal arguments and forwards failure', (t) => {
+test('Setup supports installed symlinks and preserves literal arguments and failures', (t) => {
   const fixture = createFixture(t);
   const checkout = path.join(fixture.root, 'checkout');
   const bin = path.join(fixture.root, 'bin');
@@ -64,30 +65,22 @@ test('init learning supports the installed symlink, preserves literal arguments 
   fs.mkdirSync(bin);
   fs.copyFileSync(noshPath, path.join(checkout, 'scripts/nosh.sh'));
   fs.symlinkSync('../checkout/scripts/nosh.sh', path.join(bin, 'nosh'));
-  fs.writeFileSync(path.join(checkout, 'scripts/nosh-init.sh'), '#!/bin/bash\nprintf "%s\\n" "$PWD" "$@"\nexit 17\n');
+  fs.writeFileSync(path.join(checkout, 'scripts/nosh-setup.py'), 'import os, sys\nprint(os.getcwd())\nprint("\\n".join(sys.argv[1:]))\nsys.exit(17)\n');
   const workspace = path.join(fixture.workspace, 'space $(touch INJECTED)');
-  const result = childProcess.spawnSync('bash', [path.join(bin, 'nosh'), 'init', '--step', 'learn',
-    '--workdir', workspace, '--image', 'nosh:test'], { cwd: fixture.workspace, encoding: 'utf8' });
+  const result = childProcess.spawnSync('bash', [path.join(bin, 'nosh'), 'setup', 'profile', 'dev',
+    '--kind', 'net', '--workdir', workspace], { cwd: fixture.workspace, encoding: 'utf8' });
   assert.equal(result.status, 17, output(result));
-  assert.deepEqual(result.stdout.trimEnd().split('\n'), [fixture.workspace, '--step', 'learn',
-    '--workdir', workspace, '--image', 'nosh:test']);
+  assert.deepEqual(result.stdout.trimEnd().split('\n'), [fixture.workspace, 'profile', 'dev', '--kind', 'net', '--workdir', workspace]);
   assert.equal(fs.existsSync(path.join(fixture.workspace, 'INJECTED')), false);
-
 });
 
-test('init help exposes configuration and rejects invalid options', t => {
+test('removed configuration commands fail before launch', t => {
   const fixture = createFixture(t);
-  const help = runNosh(fixture, ['--help']);
-  assert.equal(help.status, 0, output(help));
-  assert.match(help.stdout, /init.*Configure/);
-  const initHelp = runNosh(fixture, ['init', '--help']);
-  assert.equal(initHelp.status, 0, output(initHelp));
-  assert.match(initHelp.stdout, /Usage: nosh init/);
-  assert.match(initHelp.stdout, /--advanced/);
-  assert.match(initHelp.stdout, /--check/);
-  for (const args of [['--workdir'], ['--unknown'], ['--step', 'enforce']]) {
-    const rejected = runNosh(fixture, ['init', '--dry-run', ...args]);
-    assert.notEqual(rejected.status, 0, output(rejected));
+  for (const command of ['config', 'init']) {
+    const result = runNosh(fixture, [command, '--help']);
+    assert.equal(result.status, 2, output(result));
+    assert.match(result.stderr, /was removed; use nosh setup/);
+    assert.doesNotMatch(result.stdout, /docker run/);
   }
 });
 
@@ -121,7 +114,7 @@ test('net learn delegates resolved launch settings without a basename-only name'
   assert.match(
     defaultCommand,
     new RegExp(
-      `net learn --workload dev --workdir ${fixture.workspace} --image nosh(?: |$)`,
+      `net learn --workload dev --workdir ${fixture.workspace} --image nosh-dev(?: |$)`,
     ),
   );
   assert.match(defaultCommand, /--no-collab(?: |$)/);
@@ -442,19 +435,6 @@ test('net status canonicalizes a symlinked workspace before delegation', (t) => 
 });
 
 
-test('init defaults to the caller workspace and honors an explicit override', t => {
-  const fixture = createFixture(t);
-  const other = path.join(fixture.root, 'other');
-  fs.mkdirSync(other);
-  for (const [args, workspace] of [[[], fixture.workspace], [['--workdir', other], other]]) {
-    const result = runNosh(fixture, ['init', '--dry-run', '--step=learn', '--image=nosh:test', ...args]);
-    assert.equal(result.status, 0, output(result));
-    assert.ok(result.stdout.includes(`--workdir ${workspace} `), result.stdout);
-    assert.doesNotMatch(result.stdout, /net enforce/);
-  }
-});
-
-
 test('dev is the default; explicit run and agent-home options are forwarded', (t) => {
   const fixture = createFixture(t);
   const dev = runNosh(fixture, ['net', 'learn', '--dry-run', '--agents', 'codex', '--codex-home', fixture.home]);
@@ -468,4 +448,57 @@ test('dev is the default; explicit run and agent-home options are forwarded', (t
   assert.doesNotMatch(guardCommand(run), /--agents|--codex-home/);
   const invalid = runNosh(fixture, ['net', 'learn', '--dry-run', '--workload', 'run', '--agents', 'codex']);
   assert.notEqual(invalid.status, 0);
+});
+
+
+test('net launcher validates capture mode and delegates it only to learn', t => {
+  const fixture = createFixture(t);
+  for (const provider of ['mitmproxy', 'burp']) {
+    const valid = runNosh(fixture, ['net', 'learn', '--http-capture=' + provider, '--dry-run',
+      '--agents', 'none', '--workdir', fixture.workspace]);
+    assert.equal(valid.status, 0, output(valid));
+    assert.match(guardCommand(valid), new RegExp(`--http-capture ${provider}(?: |$)`));
+  }
+  for (const stage of ['audit', 'enforce', 'approve', 'status']) {
+    const invalid = runNosh(fixture, ['net', stage, '--http-capture', 'mitmproxy', '--dry-run']);
+    assert.notEqual(invalid.status, 0);
+    assert.match(output(invalid), /http-capture is supported only by nosh net learn/);
+  }
+  for (const flags of [
+    ['--http-capture', 'invalid-provider'], ['--http-capture', 'none', '--http-capture=mitmproxy'],
+  ]) {
+    const invalid = runNosh(fixture, ['net', 'learn', ...flags, '--dry-run']);
+    assert.notEqual(invalid.status, 0);
+    assert.match(output(invalid), /http-capture.*(?:none, mitmproxy, or burp|only once)/);
+  }
+});
+
+test('diagnostic capture does not automatically open a stale network policy review', t => {
+  const fixture = createFixture(t);
+  const checkout = path.join(fixture.root, 'checkout');
+  const scripts = path.join(checkout, 'scripts');
+  fs.mkdirSync(scripts, { recursive: true });
+  const launcher = path.join(scripts, 'nosh.sh');
+  fs.copyFileSync(noshPath, launcher);
+  fs.mkdirSync(path.join(checkout, 'config'));
+  fs.copyFileSync(path.join(appRoot, 'config/config.json'), path.join(checkout, 'config/config.json'));
+  const reviewMarker = path.join(fixture.root, 'stale-review-opened');
+  fs.writeFileSync(path.join(scripts, 'nosh-net-review.sh'), [
+    '#!/usr/bin/env bash', 'touch -- "$NOSH_TEST_REVIEW_MARKER"', 'exit 42', '',
+  ].join('\n'), { mode: 0o755 });
+  const guard = path.join(fixture.root, 'fake-nosh-guard');
+  const argvLog = path.join(fixture.root, 'guard-argv');
+  fs.writeFileSync(guard, [
+    '#!/usr/bin/env bash', 'printf "%s\\n" "$@" > "$NOSH_TEST_ARGV_LOG"', 'exit 0', '',
+  ].join('\n'), { mode: 0o755 });
+  const result = childProcess.spawnSync('bash', [launcher, 'net', 'learn', '--http-capture', 'mitmproxy',
+    '--agents', 'none', '--workdir', fixture.workspace], {
+    cwd: fixture.workspace, encoding: 'utf8', env: {
+      PATH: process.env.PATH, HOME: fixture.home, XDG_CONFIG_HOME: path.join(fixture.home, '.config'),
+      NOSH_GUARD_BIN: guard, NOSH_TEST_ARGV_LOG: argvLog, NOSH_TEST_REVIEW_MARKER: reviewMarker,
+    },
+  });
+  assert.equal(result.status, 0, output(result));
+  assert.match(fs.readFileSync(argvLog, 'utf8'), /--http-capture\nmitmproxy\n/);
+  assert.equal(fs.existsSync(reviewMarker), false);
 });

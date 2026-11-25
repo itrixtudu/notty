@@ -45,6 +45,7 @@ test('collab client normalizes URLs, headers, bodies, and encoded identifiers', 
   const { createCollabAdminClient } = await import('../lib/collab/client.js');
   const requests = [];
   const client = createCollabAdminClient({
+    credential: { token: "a".repeat(43), url: "http://127.0.0.1:1337/mcp" },
     baseUrl: 'http://127.0.0.1:1337/root/?token=discarded#hash',
     fetchImpl: async (url, init) => {
       requests.push({ url, init });
@@ -61,8 +62,9 @@ test('collab client normalizes URLs, headers, bodies, and encoded identifiers', 
 
   assert.equal(requests[0].url, 'http://127.0.0.1:1337/root/admin/v1/config/work%20space');
   assert.equal(requests[0].init.method, 'PUT');
-  assert.equal(requests[0].init.headers.Accept, 'application/json');
-  assert.equal(requests[0].init.headers['Content-Type'], 'application/json');
+  assert.equal(requests[0].init.headers.authorization, `Bearer ${'a'.repeat(43)}`);
+  assert.equal(requests[0].init.headers.accept, 'application/json');
+  assert.equal(requests[0].init.headers['content-type'], 'application/json');
   assert.deepEqual(JSON.parse(requests[0].init.body), {
     revision: 'rev-1',
     document: { templates: {} },
@@ -75,6 +77,7 @@ test('collab client sets an encoded agent permission mode with JSON', async () =
   const { createCollabAdminClient } = await import('../lib/collab/client.js');
   const requests = [];
   const client = createCollabAdminClient({
+    credential: { token: "a".repeat(43), url: "http://127.0.0.1:1337/mcp" },
     baseUrl: 'http://127.0.0.1:1337',
     fetchImpl: async (url, init) => {
       requests.push({ url, init });
@@ -90,8 +93,8 @@ test('collab client sets an encoded agent permission mode with JSON', async () =
     'http://127.0.0.1:1337/admin/v1/session/agents/agent%2Fone/permission-mode',
   );
   assert.equal(requests[0].init.method, 'POST');
-  assert.equal(requests[0].init.headers.Accept, 'application/json');
-  assert.equal(requests[0].init.headers['Content-Type'], 'application/json');
+  assert.equal(requests[0].init.headers.accept, 'application/json');
+  assert.equal(requests[0].init.headers['content-type'], 'application/json');
   assert.deepEqual(JSON.parse(requests[0].init.body), {
     permissionMode: 'danger-full-access',
   });
@@ -101,6 +104,7 @@ test('collab client preserves message cursors and exposes feedback and stats end
   const { createCollabAdminClient } = await import('../lib/collab/client.js');
   const requests = [];
   const client = createCollabAdminClient({
+    credential: { token: "a".repeat(43), url: "http://127.0.0.1:1337/mcp" },
     baseUrl: 'http://127.0.0.1:1337',
     fetchImpl: async (url, init) => {
       requests.push({ url, init });
@@ -132,6 +136,7 @@ test('collab client refreshes launch catalogs and sets canonical agent health', 
   const { createCollabAdminClient } = await import('../lib/collab/client.js');
   const requests = [];
   const client = createCollabAdminClient({
+    credential: { token: "a".repeat(43), url: "http://127.0.0.1:1337/mcp" },
     baseUrl: 'http://127.0.0.1:1337',
     fetchImpl: async (url, init) => {
       requests.push({ url, init });
@@ -162,6 +167,7 @@ test('collab client refreshes launch catalogs and sets canonical agent health', 
 test('collab client propagates structured and fallback HTTP errors', async () => {
   const { createCollabAdminClient } = await import('../lib/collab/client.js');
   const structured = createCollabAdminClient({
+    credential: { token: "a".repeat(43), url: "http://127.0.0.1:1337/mcp" },
     fetchImpl: async () => jsonResponse(
       { error: { message: 'revision conflict', code: 'CONFLICT' } },
       { ok: false, status: 409 },
@@ -179,6 +185,7 @@ test('collab client propagates structured and fallback HTTP errors', async () =>
   );
 
   const fallback = createCollabAdminClient({
+    credential: { token: "a".repeat(43), url: "http://127.0.0.1:1337/mcp" },
     fetchImpl: async () => jsonResponse(null, {
       ok: false,
       status: 503,

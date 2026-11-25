@@ -16,8 +16,8 @@ SPEC.loader.exec_module(MODULE)
 IMAGE = 'sha256:' + 'a' * 64
 OLD = 'sha256:' + 'b' * 64
 UI = 'sha256:' + 'c' * 64
-SAVED = f'SCHEMA_VERSION=1\nNOSH_POLICY_TOOLING_IMAGE={IMAGE}\nNOSH_POLICY_REVIEW_UI_IMAGE=\n'
-ORIGINAL = f'SCHEMA_VERSION=1\nNOSH_POLICY_TOOLING_IMAGE={OLD}\nNOSH_POLICY_REVIEW_UI_IMAGE=\n'
+SAVED = f'SCHEMA_VERSION=1\nNOSH_POLICY_TOOLING_IMAGE={IMAGE}\n'
+ORIGINAL = f'SCHEMA_VERSION=1\nNOSH_POLICY_TOOLING_IMAGE={OLD}\n'
 
 
 class SaveToolingTest(unittest.TestCase):
@@ -47,57 +47,29 @@ class SaveToolingTest(unittest.TestCase):
         self.assert_no_temporary_files()
 
     def test_existing_config_replaces_only_tooling_selection(self):
-        self.write_config(f'# locally reviewed UI\nSCHEMA_VERSION=1\nNOSH_POLICY_REVIEW_UI_IMAGE={UI}\n\n'
+        self.write_config(f'# locally reviewed tooling\nSCHEMA_VERSION=1\n\n'
                           f'NOSH_POLICY_TOOLING_IMAGE={OLD}\n# keep this comment\n')
         previous_inode = self.config.stat().st_ino
         MODULE.save_tooling(self.config, IMAGE)
-        self.assertEqual(self.config.read_text(), f'# locally reviewed UI\nSCHEMA_VERSION=1\nNOSH_POLICY_REVIEW_UI_IMAGE={UI}\n\n'
+        self.assertEqual(self.config.read_text(), f'# locally reviewed tooling\nSCHEMA_VERSION=1\n\n'
                          f'NOSH_POLICY_TOOLING_IMAGE={IMAGE}\n# keep this comment\n')
         self.assertNotEqual(self.config.stat().st_ino, previous_inode)
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
         self.assertEqual(self.config.stat().st_nlink, 1)
         self.assert_no_temporary_files()
 
-    def test_ui_selection_preserves_tooling_and_comments(self):
-        original = f'# locally verified tooling\nSCHEMA_VERSION=1\nNOSH_POLICY_TOOLING_IMAGE={OLD}\nNOSH_POLICY_REVIEW_UI_IMAGE={UI}\n'
-        self.write_config(original)
-        MODULE.save_tooling(self.config, IMAGE, setting='NOSH_POLICY_REVIEW_UI_IMAGE', expected_image=UI)
-        self.assertEqual(self.config.read_text(), original.replace(UI, IMAGE))
-        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
-        self.assert_no_temporary_files()
-
-    def test_ui_selection_creates_complete_private_configuration(self):
-        MODULE.save_tooling(self.config, UI, setting='NOSH_POLICY_REVIEW_UI_IMAGE', expected_image='')
-        self.assertEqual(self.config.read_text(), f'SCHEMA_VERSION=1\nNOSH_POLICY_TOOLING_IMAGE=\nNOSH_POLICY_REVIEW_UI_IMAGE={UI}\n')
-        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
-
-    def test_changed_ui_selection_during_build_is_preserved(self):
-        self.write_config(f'SCHEMA_VERSION=1\nNOSH_POLICY_REVIEW_UI_IMAGE={UI}\n')
-        original = self.config.read_bytes()
-        for previous in ['', OLD]:
-            with self.subTest(previous=previous), self.assertRaisesRegex(ValueError, 'changed during preparation'):
-                MODULE.save_tooling(self.config, IMAGE, setting='NOSH_POLICY_REVIEW_UI_IMAGE', expected_image=previous)
-            self.assertEqual(self.config.read_bytes(), original)
-        self.assert_no_temporary_files()
-
-    def test_unrelated_tooling_change_during_ui_build_is_preserved(self):
-        MODULE.save_tooling(self.config, OLD)
-        MODULE.save_tooling(self.config, IMAGE)
-        MODULE.save_tooling(self.config, UI, setting='NOSH_POLICY_REVIEW_UI_IMAGE', expected_image='')
-        self.assertEqual(self.config.read_text(), SAVED.replace('NOSH_POLICY_REVIEW_UI_IMAGE=\n', f'NOSH_POLICY_REVIEW_UI_IMAGE={UI}\n'))
-
     def test_unknown_image_setting_is_rejected_before_creating_configuration(self):
         with self.assertRaisesRegex(ValueError, 'unknown image configuration setting'):
             MODULE.save_tooling(self.config, IMAGE, setting='SCHEMA_VERSION')
         self.assertFalse(self.config.parent.exists())
 
-    def test_missing_tooling_setting_is_appended_preserving_ui_and_comments(self):
-        self.write_config(f'# selection is optional\nNOSH_POLICY_REVIEW_UI_IMAGE={UI}\n')
+    def test_missing_tooling_setting_is_appended_preserving_comments(self):
+        self.write_config(f'# selection is optional\n')
         MODULE.save_tooling(self.config, IMAGE)
-        self.assertEqual(self.config.read_text(), f'SCHEMA_VERSION=1\n# selection is optional\nNOSH_POLICY_REVIEW_UI_IMAGE={UI}\n'
+        self.assertEqual(self.config.read_text(), f'SCHEMA_VERSION=1\n# selection is optional\n'
                          f'NOSH_POLICY_TOOLING_IMAGE={IMAGE}\n')
 
-    def test_legacy_tooling_only_config_gains_schema_and_managed_ui_default(self):
+    def test_tooling_only_config_gains_schema(self):
         self.write_config(f'NOSH_POLICY_TOOLING_IMAGE={OLD}\n')
         MODULE.save_tooling(self.config, IMAGE)
         self.assertEqual(self.config.read_text(), SAVED)
@@ -177,7 +149,7 @@ class SaveToolingTest(unittest.TestCase):
         self.assert_no_temporary_files()
 
     def test_duplicate_schema_or_ui_settings_are_rejected(self):
-        for key, value in [('SCHEMA_VERSION', '1'), ('NOSH_POLICY_REVIEW_UI_IMAGE', UI)]:
+        for key, value in [('SCHEMA_VERSION', '1'), ('NOSH_POLICY_TOOLING_IMAGE', UI)]:
             original = f'{key}={value}\n# duplicate\n{key}={value}\n'
             with self.subTest(key=key):
                 self.write_config(original)

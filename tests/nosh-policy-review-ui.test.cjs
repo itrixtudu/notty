@@ -11,7 +11,8 @@ const project = path.join(repository, 'policy-review');
 const requiredFiles = [
   '.dockerignore',
   '.gitignore',
-  'Dockerfile',
+  'setup-server.cjs',
+  'components/setup/SetupPage.js',
   'README.md',
   'components/policy-review/PolicyReview.module.css',
   'components/policy-review/PolicyReviewCanvas.js',
@@ -45,7 +46,7 @@ const requiredFiles = [
   'tests/selected-iptables-export-ui.test.cjs',
 ];
 
-test('policy reviewer is a standalone minimal Next.js application', () => {
+test('setup reuses the standalone Next.js policy reviewer', () => {
   for (const relative of requiredFiles) {
     const file = path.join(project, relative);
     assert.equal(fs.statSync(file).isFile(), true, relative);
@@ -55,12 +56,15 @@ test('policy reviewer is a standalone minimal Next.js application', () => {
   assert.equal(manifest.name, 'nosh-policy-review');
   assert.equal(manifest.private, true);
   assert.deepEqual(manifest.dependencies, {
+    acorn: '8.19.0',
+    '@xterm/xterm': '5.5.0',
+    '@xterm/addon-fit': '0.10.0',
     next: '16.3.1',
     react: '18.2.0',
     'react-dom': '18.2.0',
     reactflow: '11.11.4',
   });
-  assert.deepEqual(manifest.devDependencies, { vitest: '4.0.6' });
+  assert.deepEqual(manifest.devDependencies, { vitest: '4.1.12' });
 
   const lock = JSON.parse(fs.readFileSync(path.join(project, 'package-lock.json'), 'utf8'));
   assert.equal(lock.lockfileVersion, 3);
@@ -85,24 +89,21 @@ test('policy reviewer has no dependency on the former example application', () =
   assert.doesNotMatch(content, /examples\/3jsui-cleaning|externalCallGuard|styles\/legacy\.css/);
 
   const docs = fs.readFileSync(path.join(repository, 'docs/nosh-policy-review.md'), 'utf8');
-  assert.match(docs, /standalone application from `policy-review\/`/);
-  assert.match(docs, /NOSH_POLICY_REVIEW_UI_IMAGE/);
-  assert.match(docs, /arbitrary pre-existing server/);
-  assert.match(
-    docs,
-    /\.\/scripts\/nosh\.sh recreate --no-start-app --publish 127\.0\.0\.1:3001/,
-  );
-  assert.match(docs, /http:\/\/localhost:3001\/policy-review/);
-  assert.match(docs, /HMR or diagnostics only/);
+  assert.match(docs, /localhost setup service/);
+  assert.match(docs, /NOSH_SETUP_UI_IMAGE/);
+  assert.match(docs, /pre-existing server/);
+  assert.match(docs, /127\.0\.0\.1/);
+  assert.match(docs, /private Unix socket/);
   assert.doesNotMatch(docs, /examples\/3jsui-cleaning/);
 
-  const dockerfile = fs.readFileSync(path.join(project, 'Dockerfile'), 'utf8');
+  const dockerfile = fs.readFileSync(path.join(repository, 'docker/Dockerfile.nosh-setup'), 'utf8');
   assert.match(dockerfile, /node:24\.18\.0-bookworm-slim@sha256:[a-f0-9]{64}/);
   assert.match(dockerfile, /npm ci --include=dev --ignore-scripts/);
   assert.match(dockerfile, /npm run test:run/);
   assert.match(dockerfile, /USER node/);
-  assert.match(dockerfile, /io\.notty\.policy-review\.ui-abi="1"/);
-  assert.match(dockerfile, /HEALTHCHECK/);
+  assert.match(dockerfile, /io\.notty\.setup\.ui-abi="1"/);
+  assert.match(dockerfile, /socketPath:process\.env\.NOSH_SETUP_SOCKET/);
+  assert.doesNotMatch(dockerfile, /^EXPOSE /m);
 
   const canvas = fs.readFileSync(
     path.join(project, 'components/policy-review/PolicyReviewCanvas.js'),

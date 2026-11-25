@@ -113,13 +113,13 @@ test('browser, HTTP, and MCP write boundaries attach trustworthy actors', async 
   );
   assert.equal(response.status, 200);
 
-  const mcpResult = callTool('write_terminal', {
+  const mcpResult = await callTool('write_terminal', {
     terminal_uuid: session.terminal_uuid,
     data: 'm',
   });
   assert.notEqual(mcpResult.isError, true);
 
-  const typeResult = callTool('set_terminal_type', {
+  const typeResult = await callTool('set_terminal_type', {
     terminal_uuid: session.terminal_uuid,
     terminal_type: 'xterm',
   });

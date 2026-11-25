@@ -18,9 +18,9 @@ function privateDirectory(t) {
 function writeAttestation(directory, overrides = {}) {
   const file = path.join(directory, 'policy-review-attestation.json');
   fs.writeFileSync(file, `${JSON.stringify({
-    schemaVersion: 1,
-    uiOrigin: 'http://172.24.0.2:3000',
-    graphOrigin: 'http://172.24.0.3:43117',
+    schemaVersion: 2,
+    uiOrigin: 'http://127.0.0.1:3000',
+    graphOrigin: 'http://127.0.0.1:3000',
     ...overrides,
   })}\n`, { mode: 0o600 });
   fs.chmodSync(file, 0o600);
@@ -42,7 +42,7 @@ function mockResponse() {
   };
 }
 
-async function callHandler(handler, { method = 'GET', host = '172.24.0.2:3000' } = {}) {
+async function callHandler(handler, { method = 'GET', host = '127.0.0.1:3000' } = {}) {
   const response = mockResponse();
   await handler({ method, headers: { host }, socket: { encrypted: false } }, response);
   return response;
@@ -62,8 +62,8 @@ test('runtime attestation API returns only the graph origin to its exact UI orig
   const accepted = await callHandler(handler);
   assert.equal(accepted.statusCode, 200);
   assert.deepEqual(JSON.parse(accepted.body), {
-    schemaVersion: 1,
-    graphOrigin: 'http://172.24.0.3:43117',
+    schemaVersion: 2,
+    graphOrigin: 'http://127.0.0.1:3000',
   });
   assert.equal(accepted.headers.get('cache-control'), 'no-store');
   assert.equal(accepted.headers.has('access-control-allow-origin'), false);
@@ -90,29 +90,12 @@ test('runtime attestation API fails closed and no-store while a configured file 
   assert.match(response.body, /unavailable/);
 });
 
-test('private Docker ranges still require the exact attested UI host', async (t) => {
+test('bridge, LAN, and different loopback graph origins cannot attest setup', async t => {
   const directory = privateDirectory(t);
-  const previous = process.env.NOTTY_POLICY_REVIEW_ATTESTATION_FILE;
-  t.after(() => {
-    if (previous === undefined) delete process.env.NOTTY_POLICY_REVIEW_ATTESTATION_FILE;
-    else process.env.NOTTY_POLICY_REVIEW_ATTESTATION_FILE = previous;
-  });
-  const { default: handler } = await apiModule;
-  for (const prefix of ['192.168.16', '10.20.0']) {
-    const graphOrigin = `http://${prefix}.3:43117`;
-    process.env.NOTTY_POLICY_REVIEW_ATTESTATION_FILE = writeAttestation(directory, {
-      uiOrigin: `http://${prefix}.2:3000`, graphOrigin,
-    });
-    const accepted = await callHandler(handler, { host: `${prefix}.2:3000` });
-    assert.equal(accepted.statusCode, 200);
-    assert.deepEqual(JSON.parse(accepted.body), { schemaVersion: 1, graphOrigin });
-    assert.equal(accepted.headers.get('cache-control'), 'no-store');
-    assert.equal(accepted.headers.has('access-control-allow-origin'), false);
-    for (const host of [`${prefix}.4:3000`, `${prefix}.2:3001`]) {
-      const foreign = await callHandler(handler, { host });
-      assert.equal(foreign.statusCode, 403);
-      assert.match(foreign.body, /does not match/);
-    }
+  const { readPolicyReviewRuntimeAttestation } = await apiModule;
+  for (const graphOrigin of ['http://10.20.0.3:3000', 'http://172.24.0.2:3000', 'http://127.0.0.1:3001']) {
+    const file = writeAttestation(directory, { graphOrigin });
+    await assert.rejects(readPolicyReviewRuntimeAttestation({ NOTTY_POLICY_REVIEW_ATTESTATION_FILE: file }));
   }
 });
 
@@ -147,7 +130,7 @@ test('diagnostic mode advertises no bridge origin when no file is configured', a
     const response = await callHandler(handler, { host: '127.0.0.1:3000' });
     assert.equal(response.statusCode, 200);
     assert.deepEqual(JSON.parse(response.body), {
-      schemaVersion: 1,
+      schemaVersion: 2,
       graphOrigin: null,
     });
     assert.equal(response.headers.get('cache-control'), 'no-store');

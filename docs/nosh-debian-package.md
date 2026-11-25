@@ -1,5 +1,22 @@
 # Ubuntu Debian package
 
+The package includes the base Dockerfile, Zig and Durdraw capability Dockerfiles,
+their catalog and pinned installation inputs, and the composition helper.
+These must be tracked in Git before packaging; new local untracked profiles are
+not silently included. Rebuild/reinstall the package to update these sources.
+
+The tracked CLI payload also includes the project image-build coordinator,
+Rootless BuildKit and QEMU backends, audit helper, setup detection, and pinned
+QEMU inputs. The package checks that these required sources are tracked before
+staging. Optional backend prerequisites and QEMU guest preparation are separate
+host steps; see [project container image outputs](nosh-image-build.md).
+
+If `$HOME/notty` also exists, interactive `nosh` launches ask whether to use the
+installed or development sources. Set `NOSH_HOME=/usr/lib/notty/nosh` or
+`NOSH_HOME="$HOME/notty"` to choose explicitly. Child wizard commands inherit
+that selection, and the privileged Guard remains independently installed.
+Development image defaults use `nosh-dev...`; installed defaults use `nosh...`.
+
 The first Nosh Debian artifact combines the host `nosh` CLI and Nosh Guard in
 one locally built `notty-nosh` package. It targets Ubuntu 24.04 amd64 and is
 qualified for the exact running kernel used during the build. Project workload
@@ -13,12 +30,14 @@ Build from a normal Docker-authorized account:
 ```
 
 Build from a reviewed commit. The packager admits only Git-tracked files and
-fails if a required CLI/TUI source is not committed; untracked files never enter
+fails if a required CLI/web setup source is not committed; untracked files never enter
 the artifact.
 
 The host wrapper first builds the existing Guard bundle against the read-only
 host BTF. It then runs Debian packaging offline in a capability-free, read-only
-container. Node, npm, compilers, and Debian package tools never run on the host.
+container. During the build, Node, npm, compilers, and Debian package tools never
+run on the host. The installed package carries a manifest-bound Node runtime for
+Guard launchers and persistent-QEMU audit processes; npm remains unnecessary.
 The output contains the `.deb`, a SHA-256 checksum, an SPDX 2.3 document, and a
 build manifest binding the version, source revision, architecture, and kernel.
 
@@ -43,7 +62,7 @@ nosh uninstall
 ```
 
 The first confirmation removes only launchers, setup-owned user configuration,
-and the isolated TUI virtual environment. It preserves policies, evidence,
+and launcher configuration. It preserves policies, evidence,
 signing state, Docker data, and every repository `.nosh` directory. A separate
 confirmation removes Guard. For a Debian installation that phase delegates to
 `apt remove notty-nosh`; direct `apt remove` has the same state-preserving

@@ -1,5 +1,4 @@
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -11,9 +10,8 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('preflight', ROOT / 'scripts/nosh-network-preflight.py')
-p = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(p)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+import nosh.network_preflight as p
 
 
 def network(cidr='172.20.0.0/24', identity='a', name='test'):

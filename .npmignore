@@ -1,5 +1,8 @@
 .next/
 node_modules/
+__pycache__/
+*.pyc
+*.pyo
 .vscode/
 .gemini/
 .notty-art-runs/
@@ -10,6 +13,8 @@ node_modules/
 AGENTS*.md
 code_review.md
 release-plan.md
+consolidate.md
+NOSH_Container_Build_Backends_PRD.md
 nice-to-have.md
 
 cache/

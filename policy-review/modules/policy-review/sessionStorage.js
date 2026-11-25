@@ -1,3 +1,4 @@
+import { reviewEnvironment, setupReviewContext } from '../setup/reviewContext.js';
 import fs, { constants } from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -19,7 +20,7 @@ export async function readPrivateJson(file, maximum = MAX_SAVED_REVIEW_BYTES) {
 }
 
 export async function readSession() {
-    const file = process.env.NOTTY_POLICY_REVIEW_SESSION_FILE;
+    const file = reviewEnvironment().NOTTY_POLICY_REVIEW_SESSION_FILE;
     if (!file) return null;
     const session = await readPrivateJson(file);
     if (session.kind !== 'NoshPolicyReviewSession' || session.schemaVersion !== 1
@@ -31,7 +32,7 @@ export async function readSession() {
 }
 
 export async function readSessionGraph(session) {
-    const file = process.env.NOTTY_POLICY_REVIEW_GRAPH_FILE;
+    const file = reviewEnvironment().NOTTY_POLICY_REVIEW_GRAPH_FILE;
     if (!session || !file) throw new Error('Managed review graph is unavailable');
     const graph = await readPrivateJson(file, 25 * 1024 * 1024);
     if (graph.contentDigest !== session.graphContentDigest) throw new Error('Session graph changed');
@@ -39,7 +40,7 @@ export async function readSessionGraph(session) {
 }
 
 export async function saveReviewFile(filename, document, session) {
-    const directory = process.env.NOTTY_POLICY_REVIEW_DECISIONS_DIR;
+    const directory = reviewEnvironment().NOTTY_POLICY_REVIEW_DECISIONS_DIR;
     if (!directory || !path.isAbsolute(directory)) throw new Error('Managed review saving is unavailable');
     const stat = await fs.lstat(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077)
@@ -59,7 +60,7 @@ export async function saveReviewFile(filename, document, session) {
 }
 
 export async function readSavedReview(filename) {
-    const directory = process.env.NOTTY_POLICY_REVIEW_DECISIONS_DIR;
+    const directory = reviewEnvironment().NOTTY_POLICY_REVIEW_DECISIONS_DIR;
     if (!directory) return null;
     try { return await readPrivateJson(path.join(directory, filename)); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }

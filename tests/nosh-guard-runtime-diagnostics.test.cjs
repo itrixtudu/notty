@@ -55,6 +55,12 @@ test('runtime start HTTP errors expose only retained stopped-container diagnosti
         ignored: 'not part of the public diagnostic shape',
       };
       error.containerRemoved = true;
+      error.diagnostic = {
+        summary: 'The verified workload stopped', found: ['Exit code: 126'],
+        why: 'The workload must remain running during verification.',
+        next_steps: ['Inspect the retained startup log.'], expected: 'Identify the startup failure.',
+        ignored: 'not part of the public diagnostic shape',
+      };
       throw error;
     },
     async watchdogTick() {
@@ -103,10 +109,13 @@ test('runtime start HTTP errors expose only retained stopped-container diagnosti
       assert.equal(error.containerRemoved, true);
       assert.deepEqual(error.runtimeState, runtimeState);
       assert.deepEqual(error.runtimeLogTail, runtimeLogTail);
+      assert.equal(error.diagnostic.summary, 'The verified workload stopped');
+      assert.equal(error.diagnostic.ignored, undefined);
       assert.deepEqual(error.document, {
         error: {
           code: 'GUARD_RUNTIME_IDENTITY_MISMATCH',
           message: 'runner runtime identity mismatch: container is not running',
+          diagnostic: error.diagnostic,
           runId,
           containerId,
           runtimeState,

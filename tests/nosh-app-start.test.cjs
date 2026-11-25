@@ -34,7 +34,8 @@ test('ordinary Docker startup follows the workspace and explicit overrides', t =
       },
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.equal(result.stdout.includes('exec npm run start:next:sse'), started, result.stdout);
+    assert.equal(result.stdout.includes('exec env MCP_TRANSPORT=sse node server.js'), started, result.stdout);
+    assert.ok(!result.stdout.includes('exec npm'), 'lean runtime startup must not require npm');
     assert.equal(result.stdout.includes('app service not started'), !started, result.stdout);
   }
 });

@@ -39,9 +39,13 @@ test('Apply help explains setup without Docker or signing configuration', () => 
 test('host Apply isolates signing roles and repeating the active selection issues no grant', { skip: !hasJq }, t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nosh-apply-launcher-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const directories = ['bin', 'workspace', 'review', 'review/runtime', 'review/decisions', 'export', 'export/key', 'export/key/revision', 'state', 'keys'];
+  const directories = ['bin', 'scripts', 'workspace', 'review', 'review/runtime', 'review/decisions', 'export', 'export/key', 'export/key/revision', 'state', 'keys'];
   for (const name of directories) fs.mkdirSync(path.join(root, name), { mode: 0o700 });
   const write = (name, data, mode = 0o600) => fs.writeFileSync(path.join(root, name), data, { mode });
+  for (const script of ['nosh-net-review.sh', 'nosh-inventory.sh']) {
+    fs.copyFileSync(path.join(repo, 'scripts', script), path.join(root, 'scripts', script));
+  }
+  write('scripts/install-nosh-launchers.sh', `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ guardReady: true, guardPrefix: root })}'\n`, 0o700);
   const digest = `sha256:${'d'.repeat(64)}`;
   const tooling = `sha256:${'a'.repeat(64)}`;
   const session = { toolingImage: tooling, runtimeCandidate: path.join(root, 'export/key/revision'), workdir: path.join(root, 'workspace'), revision: 'revision', imageDigest: tooling };
@@ -76,17 +80,18 @@ else if (args.includes('project')) {
 else if (args.includes('grant')) { write('deployment/deployment-grant.dsse.json',{}); console.log('{}'); }
 else process.exit(2);
 `, 0o700);
-  write('bin/guard', `#!/usr/bin/env node
+  write('bin/nosh-guard', `#!/usr/bin/env node
 const fs=require('node:fs'), path=require('node:path');
 const file=path.join(process.env.TEST_APPLY_ROOT,'active.json');
+fs.appendFileSync(path.join(process.env.TEST_APPLY_ROOT,'guard-events.jsonl'),JSON.stringify(process.argv.slice(2))+'\\n');
 if (process.argv[3] === 'activate') fs.writeFileSync(file,JSON.stringify({leafBundleDigest:'leaf',decisionSetDigest:process.env.TEST_DECISIONS,activatedAt:'2026-09-16T00:00:00Z'}));
 console.log(JSON.stringify({activeGrantSetDigest:'grants',activation:fs.existsSync(file)?JSON.parse(fs.readFileSync(file)):null}));
 `, 0o700);
   const env = { ...process.env, PATH: `${root}/bin:${process.env.PATH}`, TEST_APPLY_ROOT: root, TEST_TOOLING: tooling, TEST_DECISIONS: digest, TEST_INVENTORY_FIXTURE:path.join(repo,'tests/helpers/inventory-fixture.cjs'),
-    NOSH_NET_REVIEW_DOCKER_BIN: path.join(root, 'bin/docker'), NOSH_GUARD_PRIVILEGED_BIN: path.join(root, 'bin/guard'),
+    NOSH_NET_REVIEW_DOCKER_BIN: path.join(root, 'bin/docker'), NOSH_GUARD_PRIVILEGED_BIN: path.join(root, 'bin/nosh-guard'),
     NOSH_POLICY_APPLY_CONFIG: path.join(root, 'apply.json'), NOSH_PROFILE_REVIEW_STATE_ROOT: path.join(root, 'state'),
     NOSH_PROFILE_REVIEW_IMAGE_CONFIG: path.join(root, 'absent'), NOSH_POLICY_TOOLING_IMAGE: tooling };
-  const launch = (extra = []) => spawnSync('bash', [path.join(repo, 'scripts/nosh.sh'), 'net', 'apply', '--review', path.join(root, 'review'), '--decision-digest', digest, '--yes', ...extra], { env, encoding: 'utf8' });
+  const launch = (extra = []) => spawnSync('bash', [path.join(root, 'scripts/nosh-net-review.sh'), 'apply', '--review', path.join(root, 'review'), '--decision-digest', digest, '--yes', ...extra], { env, encoding: 'utf8' });
   const receipt=path.join(root,'state','result.json');
   let result = launch(['--result-json',receipt]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -108,4 +113,22 @@ console.log(JSON.stringify({activeGrantSetDigest:'grants',activation:fs.existsSy
   result=launch(['--result-json',receipt]);
   assert.notEqual(result.status,0);
   assert.match(result.stderr,/new absolute path/);
+  write('export/key/revision/egress-profile.json', JSON.stringify({ spec: { launch: { config: {
+    workload: 'dev', roleBinding: { role: 'service', pairDigest: `sha256:${'e'.repeat(64)}` }
+  } } } }));
+  fs.unlinkSync(path.join(root, 'active.json'));
+  result = launch(['--role', 'service']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const roleCalls = fs.readFileSync(path.join(root, 'guard-events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).slice(-4);
+  assert.equal(roleCalls.length, 4);
+  assert.ok(roleCalls.every(args => args[args.indexOf('--role') + 1] === 'service'));
+  result = launch(['--role', 'workload']);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /another service-pair role/);
+  const grants = events().filter(args => args.includes('grant')).length;
+  write('scripts/install-nosh-launchers.sh', '#!/bin/sh\nprintf \'%s\\n\' \'{"guardReady":false}\'\nexit 1\n', 0o700);
+  result = launch();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /protected Guard/);
+  assert.equal(events().filter(args => args.includes('grant')).length, grants);
 });

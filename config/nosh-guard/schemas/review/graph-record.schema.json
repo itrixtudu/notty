@@ -133,6 +133,10 @@
         "kind", "scopeClass", "proposalType", "intent", "baselineState", "rationale",
         "evidenceRefs", "targetFeasibility"
       ],
+      "dependentRequired": {
+        "networkChoiceGroupId": ["networkChoiceMode"],
+        "networkChoiceMode": ["networkChoiceGroupId"]
+      },
       "properties": {
         "kind": { "const": "NoshPolicyProposal" },
         "scopeClass": { "enum": ["build", "runtime"] },
@@ -148,6 +152,8 @@
           "type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true,
           "items": { "$ref": "common.schema.json#/$defs/stableId" }
         },
+        "networkChoiceGroupId": { "$ref": "common.schema.json#/$defs/stableId" },
+        "networkChoiceMode": { "enum": ["observed-ip", "managed-dns"] },
         "authorityGroupId": { "$ref": "common.schema.json#/$defs/stableId" },
         "assurance": { "$ref": "#/$defs/httpAssurance" },
         "targetFeasibility": {

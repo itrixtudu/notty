@@ -11,13 +11,13 @@
   "noshBuild": {
     "loaderVersion": "5",
     "evidenceSchemaVersion": 2,
-    "loaderPath": "/usr/local/libexec/nosh-build/nosh-build-loader",
+    "loaderPath": "/opt/notty/libexec/nosh-build/nosh-build-loader",
     "source": "bpf/nosh_build"
   },
   "noshUrl": {
     "loaderVersion": "1",
     "evidenceSchemaVersion": 1,
-    "loaderPath": "/usr/local/libexec/nosh-build/nosh-url-loader",
+    "loaderPath": "/opt/notty/libexec/nosh-build/nosh-url-loader",
     "source": "bpf/nosh_url",
     "optional": true,
     "observationOnly": true
@@ -25,7 +25,7 @@
   "noshL4": {
     "loaderVersion": "1",
     "evidenceSchemaVersion": 1,
-    "loaderPath": "/usr/local/libexec/nosh-guard/nosh-l4-loader",
+    "loaderPath": "/opt/notty/libexec/nosh-guard/nosh-l4-loader",
     "source": "bpf/nosh_l4"
   },
   "supplyChain": {

@@ -52,7 +52,7 @@ def activation(workspace, workload='dev'):
     if (not isinstance(revision, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', revision)
             or not re.fullmatch(r'sha256:[a-f0-9]{64}', digest)
             or not re.fullmatch(r'sha256:[a-f0-9]{64}', image)):
-        raise ValueError('No applied policy with verified launch settings; resume nosh init')
+        raise ValueError('No applied policy with verified launch settings; resume nosh setup')
     return '\n'.join([revision, digest, image])
 
 

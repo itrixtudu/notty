@@ -11,7 +11,7 @@ test('MCP tmux targets use exact active roster identities and reject channel nam
   assert.throws(() => resolveCollabTmuxTarget('lobby', session), /read_messages/);
   assert.throws(() => resolveCollabTmuxTarget('collab-other-coder', session), /Unknown/);
   assert.equal(resolveCollabTmuxTarget('coder', null, { coder: { target: 'legacy-coder' } }), 'legacy-coder');
-  assert.equal(resolveCollabTmuxTarget('explicit:0.0', null), 'explicit:0.0');
+  assert.throws(() => resolveCollabTmuxTarget('explicit:0.0', null), /Unknown/);
 });
 
 test('Collab uses terminal split trees with stable divider ratios', async () => {

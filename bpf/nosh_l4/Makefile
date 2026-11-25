@@ -13,7 +13,7 @@ SKELETON := $(BUILD_DIR)/nosh_l4.skel.h
 LOADER_SOURCE := loader/nosh_l4_loader.c
 LOADER_BINARY := $(BUILD_DIR)/nosh-l4-loader
 GADGET_TAG ?= ghcr.io/example/nosh-l4-evidence:dev
-PREFIX ?= /usr/local
+PREFIX ?= /opt/notty
 LOADER_INSTALL_DIR ?= $(PREFIX)/libexec/nosh-guard
 
 UNAME_M := $(shell uname -m)

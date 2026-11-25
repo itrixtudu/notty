@@ -1,3 +1,4 @@
+import { withReviewContext, setupReviewContext, reviewEnvironment } from '../../modules/setup/reviewContext.js';
 import { responseHeaders, readBody, sendJson } from './policy-review-decision-set.js';
 import { authorize, readSession, loadSnapshot, readSaved, saveDocument, proposalDigest, readCommandRules } from '../../modules/tool-review/storage.js';
 import { requestEvidence } from '../../modules/tool-review/evidence.js';
@@ -5,7 +6,7 @@ import { ENFORCEMENT } from '../../modules/command-policy/model.js';
 
 export const config = { api: { bodyParser: false } };
 
-export default async function toolReview(request, response) {
+async function toolReview(request, response) {
     responseHeaders(response);
     if (!['GET', 'POST'].includes(request.method)) {
         response.setHeader('Allow', 'GET, POST');
@@ -31,5 +32,13 @@ export default async function toolReview(request, response) {
     } catch (error) {
         // Filesystem errors may include private host paths; do not return them.
         return sendJson(response, 422, { error: error.code ? 'Review storage is unavailable. Check the launcher and file permissions.' : error.message });
+    }
+}
+
+export default async function managedReview(request, response) {
+    try { return await withReviewContext(request, () => toolReview(request, response)); }
+    catch (error) {
+        responseHeaders(response);
+        return sendJson(response, 403, { error: error.code ? 'Review session unavailable' : error.message });
     }
 }

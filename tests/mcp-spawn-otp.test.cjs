@@ -85,7 +85,7 @@ test('spawn OTP registry is persistent, value-less, atomic, and fail closed', {
   t.after(async () => {
     for (const terminalUuid of spawnedTerminalUuids) {
       try {
-        callTool('kill_terminal', { terminal_uuid: terminalUuid });
+        await callTool('kill_terminal', { terminal_uuid: terminalUuid });
       } catch {
         // Best-effort cleanup for assertion failures.
       }
@@ -109,7 +109,7 @@ test('spawn OTP registry is persistent, value-less, atomic, and fail closed', {
     defaultTtlSeconds: null,
   });
 
-  const emptyRegistryAttempt = callTool('spawn_terminal', {
+  const emptyRegistryAttempt = await callTool('spawn_terminal', {
     cwd: process.cwd(),
   });
   assert.equal(emptyRegistryAttempt.isError, true);
@@ -122,7 +122,7 @@ test('spawn OTP registry is persistent, value-less, atomic, and fail closed', {
     (error) => error?.code === 'spawn_terminal_otp_required',
     'request data and lookalike symbols must not select the trusted internal bypass',
   );
-  const listWithoutOtp = callTool('list_terminals', {});
+  const listWithoutOtp = await callTool('list_terminals', {});
   assert.notEqual(listWithoutOtp.isError, true, 'non-spawn tools must not require an OTP');
 
   const simpleAttempt = await callSimpleTool('spawn_terminal', {});
@@ -185,7 +185,7 @@ test('spawn OTP registry is persistent, value-less, atomic, and fail closed', {
     'available',
   );
 
-  const success = callTool('spawn_terminal', {
+  const success = await callTool('spawn_terminal', {
     otp: otp.value,
     cols: 80,
     rows: 30,
@@ -195,7 +195,7 @@ test('spawn OTP registry is persistent, value-less, atomic, and fail closed', {
   const terminalUuid = parseToolJson(success).terminal_uuid;
   spawnedTerminalUuids.add(terminalUuid);
 
-  const replay = callTool('spawn_terminal', {
+  const replay = await callTool('spawn_terminal', {
     otp: otp.value,
     cwd: process.cwd(),
   });
@@ -323,7 +323,7 @@ test('spawn OTP registry is persistent, value-less, atomic, and fail closed', {
   assert.equal(results.find((result) => result.status === 'rejected').reason.code, 'spawn_terminal_otp_used');
 
   process.env.NOTTY_MCP_SPAWN_OTP_ENABLED = 'false';
-  const disabledAttempt = callTool('spawn_terminal', { cwd: process.cwd() });
+  const disabledAttempt = await callTool('spawn_terminal', { cwd: process.cwd() });
   assert.notEqual(disabledAttempt.isError, true);
   spawnedTerminalUuids.add(parseToolJson(disabledAttempt).terminal_uuid);
 });

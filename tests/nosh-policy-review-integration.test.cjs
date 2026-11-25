@@ -463,16 +463,31 @@ test('policy compilers classify exact and unsupported rules without permissive o
     namespace: 'default',
     name: 'nosh-reviewed-policy',
     endpointSelector: { app: 'builder' },
+    resolverNamespace: 'kube-system',
+    resolverSelector: { 'k8s-app': 'kube-dns' },
     exclusiveOwnership: true,
   });
   assert.equal(cilium.activationEligible, true);
   assert.equal(cilium.policyIrDigest, exactFixture.policy.contentDigest);
   assert.equal(cilium.projections[0].parity, 'exact');
   assert.match(cilium.artifacts['cilium-network-policy.yaml'], /"matchName": "registry\.npmjs\.org"/);
+  const dnsRule = JSON.parse(cilium.artifacts['cilium-network-policy.yaml']).spec.egress.at(-1);
+  assert.deepEqual(dnsRule.toEndpoints[0].matchLabels, {
+    'k8s:k8s-app': 'kube-dns', 'k8s:io.kubernetes.pod.namespace': 'kube-system',
+  });
+  assert.deepEqual(dnsRule.toPorts[0].ports, [
+    { port: '53', protocol: 'TCP' }, { port: '53', protocol: 'UDP' },
+  ]);
+  assert.deepEqual(dnsRule.toPorts[0].rules.dns, [{ matchName: 'registry.npmjs.org' }]);
+  assert.throws(() => compilers.compileCiliumPolicy(exactFixture.policy, {
+    namespace: 'default', endpointSelector: { app: 'builder' }, exclusiveOwnership: true,
+  }), /resolver namespace/);
   const unverifiedInventory = compilers.compileCiliumPolicy(exactFixture.policy, {
     namespace: 'default',
     name: 'nosh-reviewed-policy',
     endpointSelector: { app: 'builder' },
+    resolverNamespace: 'kube-system',
+    resolverSelector: { 'k8s-app': 'kube-dns' },
     selectingPolicyInventoryDigest: exactFixture.core.sha256Digest('unverified-inventory'),
   });
   assert.equal(unverifiedInventory.activationEligible, false);
@@ -1192,6 +1207,7 @@ test('guard-ebpf authority verifies the reviewed leaf and rejects role, context,
     ipv4PrefixLength: 32,
     ipv6PrefixLength: 128,
   };
+  const roleBinding = { role: 'service', pairDigest: `sha256:${'c'.repeat(64)}` };
   const unsignedContext = {
     apiVersion: 'notty.dev/v1alpha1',
     kind: 'NoshGuardEbpfTargetContext',
@@ -1199,7 +1215,7 @@ test('guard-ebpf authority verifies the reviewed leaf and rejects role, context,
     createdAt: CREATED_AT,
     backendAbi: 'nosh-egress-v2',
     objectDigest,
-    subject: { workspaceKey, workspaceIdentity, imageDigest },
+    subject: { workspaceKey, workspaceIdentity, imageDigest, roleBinding },
     capabilities,
     resolvers,
     platformContainment,
@@ -1257,6 +1273,7 @@ test('guard-ebpf authority verifies the reviewed leaf and rejects role, context,
   })}\n`, { mode: 0o600 });
   const activation = new activationStore.EbpfActivationStore({
     workspaceKey,
+    role: 'service',
     stateRoot: path.join(parent, 'activation-state'),
     trustPath,
     enforceTrustPathChains: false,
@@ -1405,6 +1422,7 @@ test('guard-ebpf authority verifies the reviewed leaf and rejects role, context,
   await grantService.writeDeploymentGrantArtifact(grantDirectory, grant);
   const grantPath = path.join(grantDirectory, 'deployment-grant.dsse.json');
   const expected = {
+    roleBinding,
     imageDigest,
     workspaceKey,
     workspaceIdentity,
@@ -1430,6 +1448,13 @@ test('guard-ebpf authority verifies the reviewed leaf and rejects role, context,
     authorityInput,
   );
   assert.equal(verified.policy.leaf.bundleDigest, projection.leaf.bundleDigest);
+  assert.deepEqual(verified.ebpfPolicy.subject.roleBinding, roleBinding);
+  for (const replacement of [null, { ...roleBinding, role: 'workload' },
+    { ...roleBinding, pairDigest: `sha256:${'d'.repeat(64)}` }]) {
+    await assert.rejects(grantService.verifyEbpfDeploymentAuthority({ ...authorityInput,
+      expected: { ...expected, roleBinding: replacement } }), /exact service-pair role/);
+  }
+
   assert.equal(verified.ebpfPolicy.bindings.targetContextDigest,
     projection.compilerResult.targetContextDigest);
   assert.equal(verified.grant.statement.activeGrantSetDigest,
@@ -1734,6 +1759,8 @@ test('review bundles round-trip, bind projection to exact graph content, and nev
     context: {
       namespace: 'default',
       endpointSelector: { app: 'builder' },
+      resolverNamespace: 'kube-system',
+      resolverSelector: { 'k8s-app': 'kube-dns' },
       exclusiveOwnership: true,
     },
     createdAt: CREATED_AT,
@@ -1746,6 +1773,8 @@ test('review bundles round-trip, bind projection to exact graph content, and nev
     context: {
       namespace: 'default',
       endpointSelector: { app: 'builder' },
+      resolverNamespace: 'kube-system',
+      resolverSelector: { 'k8s-app': 'kube-dns' },
       selectingPolicyInventoryDigest: core.sha256Digest('unverified-inventory'),
     },
     createdAt: CREATED_AT,
@@ -1781,6 +1810,8 @@ test('review bundles round-trip, bind projection to exact graph content, and nev
       context: {
         namespace: 'default',
         endpointSelector: { app: 'builder' },
+        resolverNamespace: 'kube-system',
+        resolverSelector: { 'k8s-app': 'kube-dns' },
         exclusiveOwnership: true,
       },
       createdAt: CREATED_AT,
@@ -2361,4 +2392,38 @@ test('root-owned reviewer DecisionSet fixture is accepted and graph-content-boun
     }),
     /graphContentDigest does not match the decision set/,
   );
+});
+
+
+test('gateway projections preserve DNS versus fixed addresses and disclose expiry and IPv6 limits', async () => {
+  const dns = await policyFixture({ kind: 'fqdn', value: 'registry.npmjs.org' });
+  const fixed = await policyFixture({ kind: 'ipv4', value: '203.0.113.10' });
+  const ipv6 = await policyFixture({ kind: 'ipv6', value: '2001:db8::10' });
+  const { compilers } = await modules();
+  const context = {
+    networkName: 'review-net', sourceIpv4: '10.240.8.3', gatewayIpv4: '10.240.8.2',
+    uplinkInterface: 'eth0', internalInterfaces: ['review0'], upstreamServers: ['1.1.1.1'],
+    iptablesVariant: 'nft', capabilities: {
+      connmarkAllowlist: true, managedDnsExclusive: true, strictSourceMarking: true,
+      exclusiveFirewallOwnership: true, nftset: true, nftAtomic: true, conntrack: true,
+      dnsmasqIpSet: true, ipset: true, iptablesRestore: true,
+    },
+  };
+  for (const compile of [compilers.compileNftGatewayPolicy, compilers.compileIptablesGatewayPolicy]) {
+    const managed = compile(dns.policy, context);
+    assert.match(managed.artifacts['dnsmasq.conf'], /registry\.npmjs\.org/);
+    assert.ok(managed.limitations.some(message => message.includes('300-second timeout')));
+    const literal = compile(fixed.policy, context);
+    assert.match(Object.values(literal.artifacts).join(''), /203\.0\.113\.10/);
+    assert.doesNotMatch(literal.artifacts['dnsmasq.conf'], /registry\.npmjs\.org/);
+    assert.equal(literal.policyIrDigest, fixed.policy.contentDigest);
+    assert.equal(compile(ipv6.policy, context).projections[0].parity, 'unsupported');
+    assert.throws(() => compile(dns.policy, { ...context, upstreamServers: undefined }), /explicit upstreamServers/);
+  }
+  const cilium = compilers.compileCiliumPolicy(fixed.policy, {
+    namespace: 'default', endpointSelector: { app: 'builder' }, exclusiveOwnership: true,
+  });
+  const native = JSON.parse(cilium.artifacts['cilium-network-policy.yaml']);
+  assert.deepEqual(native.spec.egress[0].toCIDR, ['203.0.113.10/32']);
+  assert.equal(native.spec.egress.length, 1);
 });

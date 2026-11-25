@@ -13,6 +13,9 @@ usage:
   agents/bin/create_agent.sh [--agent <name>] --role <role> [--harness codex|agy|claude] [--backend default|ollama] [--model <model>] [--think <level>]
 
 notes:
+  - requires a service operator credential in COLLAB_CREDENTIAL_FILE; use the Notty Collab UI normally
+  - forwards to the authenticated service; no local runtime fallback
+  - Agy is unavailable until its authenticated MCP configuration is verified
   - launches a detached tmux session named <name>
   - defaults to the Codex agent with its hosted/default model runtime
   - --runtime codex|agy|ollama|claude remains as a legacy alias
@@ -24,7 +27,7 @@ notes:
   - Nosh defaults Codex and Ollama to full access; set NOTTY_COLLAB_UNSANDBOXED=false for workspace-write
   - Agy and Claude stay sandboxed by the Nosh default; explicit NOTTY_COLLAB_UNSANDBOXED=true unsandboxes all agents
   - registers the tmux session as a managed collab agent
-  - bootstraps the agent to register with collab and use claim_pending
+  - the service assigns the immutable principal and configures its scoped stdio bridge
 USAGE
 }
 

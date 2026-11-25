@@ -17,6 +17,7 @@ function fixture(t) {
   const checkout = path.join(root, 'checkout');
   fs.mkdirSync(workspace);
   fs.mkdirSync(checkout);
+  fs.mkdirSync(path.join(checkout, 'docker'));
   return {
     workspace, checkout,
     run(image, options = {}) {
@@ -56,7 +57,7 @@ ensure_local_image "$SELECTED_IMAGE"
 
 test('missing tagged image builds the project Dockerfile before the checkout copy', t => {
   const f = fixture(t);
-  for (const dir of [f.workspace, f.checkout]) {
+  for (const dir of [f.workspace, path.join(f.checkout, 'docker')]) {
     fs.writeFileSync(path.join(dir, 'Dockerfile.nosh-custom'), 'FROM debian:bookworm\n');
   }
   const result = f.run('nosh-custom:dev');
@@ -79,10 +80,32 @@ test('existing images, absent Dockerfiles and registry references skip building'
   }
 });
 
+test('project docker directory keeps the project root as its build context', t => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.workspace, 'docker'));
+  const dockerfile = path.join(f.workspace, 'docker/Dockerfile.nosh-custom');
+  fs.writeFileSync(dockerfile, 'FROM debian:bookworm\n');
+  const result = f.run('nosh-custom');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes(`--file ${dockerfile}`));
+  assert.ok(result.stdout.trim().endsWith(f.workspace));
+});
+
+test('nosh-dev uses the bundled base recipe with the checkout root context', t => {
+  const f = fixture(t);
+  const dockerfile = path.join(f.checkout, 'docker/Dockerfile.nosh');
+  fs.writeFileSync(dockerfile, 'FROM debian:bookworm AS local\n');
+  const result = f.run('nosh-dev');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes(`--file ${dockerfile}`));
+  assert.match(result.stdout, /--tag nosh-dev .*--target local/);
+  assert.ok(result.stdout.trim().endsWith(f.checkout));
+});
+
 test('derived image builds the checkout base first and uses its container user', t => {
   const f = fixture(t);
-  fs.writeFileSync(path.join(f.checkout, 'Dockerfile.nosh'), 'FROM debian:bookworm AS local\n');
-  fs.writeFileSync(path.join(f.checkout, 'Dockerfile.nosh-zig'),
+  fs.writeFileSync(path.join(f.checkout, 'docker/Dockerfile.nosh'), 'FROM debian:bookworm AS local\n');
+  fs.writeFileSync(path.join(f.checkout, 'docker/Dockerfile.nosh-zig'),
     'ARG NOSH_IMAGE=nosh:latest\nFROM ${NOSH_IMAGE}\n');
   const result = f.run('nosh-zig');
   assert.equal(result.status, 0, result.stderr);
@@ -94,8 +117,8 @@ test('derived image builds the checkout base first and uses its container user',
 
 test('base build failure prevents the derived build', t => {
   const f = fixture(t);
-  fs.writeFileSync(path.join(f.checkout, 'Dockerfile.nosh'), 'FROM debian:bookworm\n');
-  fs.writeFileSync(path.join(f.checkout, 'Dockerfile.nosh-zig'), 'FROM nosh\n');
+  fs.writeFileSync(path.join(f.checkout, 'docker/Dockerfile.nosh'), 'FROM debian:bookworm\n');
+  fs.writeFileSync(path.join(f.checkout, 'docker/Dockerfile.nosh-zig'), 'FROM nosh\n');
   const result = f.run('nosh-zig', { buildStatus: 19 });
   assert.equal(result.status, 19);
   assert.equal(result.stdout.trim().split('\n').length, 1);

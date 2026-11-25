@@ -1,4 +1,4 @@
-import { writeToTerminal } from '../../../../lib/terminalManager.js';
+import { writeToTerminalAudited } from '../../../../lib/terminalManager.js';
 import { getHttpProtocol, getRequestIpInfo, withLogContext } from '../../../../lib/terminalLogging.js';
 import {
   isTerminalLockdownEnabled,
@@ -60,11 +60,22 @@ export default function handler(req, res) {
   }
 
   try {
-    withHttpContext(req, 'POST /api/terminals/:id/write', () => {
-      const bytesWritten = writeToTerminal(id, data, { actor: 'human' });
-      res.status(200).json({ bytesWritten });
+    const operation = withHttpContext(req, 'POST /api/terminals/:id/write', () => {
+      const result = writeToTerminalAudited(id, data, { actor: 'human' });
+      if (result && typeof result.then === 'function') {
+        return result.then((bytesWritten) => res.status(200).json({ bytesWritten }));
+      }
+      return res.status(200).json({ bytesWritten: result });
     });
+    if (operation && typeof operation.catch === 'function') {
+      return operation.catch((err) => {
+        if (!res.headersSent) {
+          res.status(err.statusCode || 404).json({ error: err.message, code: err.code });
+        }
+      });
+    }
+    return operation;
   } catch (err) {
-    res.status(err.statusCode || 404).json({ error: err.message, code: err.code });
+    return res.status(err.statusCode || 404).json({ error: err.message, code: err.code });
   }
 }

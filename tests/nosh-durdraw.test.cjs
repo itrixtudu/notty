@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const imageInspectionPath = require('./helpers/nosh-image-inspection.cjs');
 
 const appRoot = path.resolve(__dirname, '..');
 const noshPath = path.join(appRoot, 'scripts/nosh.sh');
@@ -17,7 +18,7 @@ function createFixture(t) {
   const workspace = path.join(root, 'workspace');
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(workspace, { recursive: true });
-  return { home, workspace };
+  return { home, workspace, path: imageInspectionPath(root) };
 }
 
 function runNosh(fixture, profiles = []) {
@@ -36,7 +37,7 @@ function runNosh(fixture, profiles = []) {
     cwd: fixture.workspace,
     encoding: 'utf8',
     env: {
-      PATH: process.env.PATH,
+      PATH: fixture.path,
       HOME: fixture.home,
       XDG_CONFIG_HOME: path.join(fixture.home, '.config'),
     },
@@ -64,7 +65,7 @@ function runNoshWithArgs(fixture, args = []) {
     cwd: fixture.workspace,
     encoding: 'utf8',
     env: {
-      PATH: process.env.PATH,
+      PATH: fixture.path,
       HOME: fixture.home,
       XDG_CONFIG_HOME: path.join(fixture.home, '.config'),
     },
@@ -85,10 +86,7 @@ test('Nosh durdraw profile enables the toolset and persists user configuration',
     result.dockerRun.match(/NOTTY_MCP_TOOLSET=[^ ]+/g),
     ['NOTTY_MCP_TOOLSET=durdraw'],
   );
-  assert.match(
-    result.dockerRun,
-    new RegExp(`${configPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${configPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:rw`),
-  );
+  assert.ok(result.dockerRun.includes(`${configPath}:/home/notty/.durdraw:rw`), result.dockerRun);
 });
 
 test('Nosh keeps the full MCP toolset when the durdraw profile is not selected', (t) => {
@@ -125,25 +123,16 @@ test('Nosh help advertises the durdraw profile', () => {
   assert.match(result.stdout, /codex,durdraw,zig,arduino/);
 });
 
-test('the common Nosh image bundles PATH-visible vendored Durdraw commands', () => {
-  const dockerfile = fs.readFileSync(path.join(appRoot, 'Dockerfile.nosh'), 'utf8');
+test('Durdraw is an optional venv capability rather than vendored into the base', () => {
+  const dockerfile = fs.readFileSync(path.join(appRoot, 'docker/Dockerfile.nosh'), 'utf8');
 
-  assert.match(dockerfile, /COPY ansi\/dd \/opt\/durdraw\//);
-  assert.match(
-    dockerfile,
-    /ln -s \/opt\/durdraw\/start-durdraw \/usr\/local\/bin\/durdraw/,
-  );
-  assert.match(
-    dockerfile,
-    /ln -s \/opt\/durdraw\/durview \/usr\/local\/bin\/durview/,
-  );
-  assert.match(dockerfile, /test "\$\(durdraw --version\)" = "0\.29\.0"/);
-  assert.match(dockerfile, /test "\$\(durview --version\)" = "0\.29\.0"/);
-  assert.match(
-    dockerfile,
-    /test "\$\(durview --version\)" = "0\.29\.0"\n\nRUN echo/,
-    'the /tmp Durdraw smoke check must end before the /app Next.js build layer',
-  );
+  assert.doesNotMatch(dockerfile, /ansi\/dd|\/opt\/durdraw/);
+  const profile = fs.readFileSync(path.join(appRoot, 'docker/Dockerfile.nosh-durdraw'), 'utf8');
+  assert.match(profile, /python3 -m venv \/opt\/durdraw\/venv/);
+  assert.match(profile, /--require-hashes/);
+  assert.match(fs.readFileSync(path.join(appRoot, 'config/nosh-durdraw-requirements.txt'), 'utf8'), /durdraw==0\.30\.1 --hash=sha256:[a-f0-9]{64}/);
+  assert.match(profile, /for command in durdraw durview durfetch/);
+  assert.match(profile, /USER \$\{USERNAME\}/);
 });
 
 test('Durdraw MCP launches the image command instead of a workspace-relative script', async () => {

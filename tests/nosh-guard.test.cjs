@@ -44,6 +44,25 @@ function trustedDaemonTempDir(t) {
   return directory;
 }
 
+function withAuditInspection(inspected, runnerSpec) {
+  const bind = runnerSpec.HostConfig.Binds.find(
+    (entry) => entry.endsWith(':/run/nosh-audit.sock:ro'),
+  );
+  assert.ok(bind, 'runner spec must contain the Guard audit socket');
+  const [source, destination] = bind.split(':');
+  return {
+    ...inspected,
+    Config: {
+      ...(inspected.Config || {}),
+      Env: runnerSpec.Env,
+    },
+    Mounts: [
+      ...(inspected.Mounts || []),
+      { Type: 'bind', Source: source, Destination: destination, RW: false },
+    ],
+  };
+}
+
 function healthyHost() {
   return {
     checks: {},
@@ -343,11 +362,11 @@ test('guard runner spec creates a credential-free, hardened Docker request', asy
     'lib/guardd/runner-spec.js',
   );
   assert.match(
-    fs.readFileSync(path.join(appRoot, 'Dockerfile.nosh'), 'utf8'),
+    fs.readFileSync(path.join(appRoot, 'docker/Dockerfile.nosh'), 'utf8'),
     /^LABEL io\.notty\.guard\.runner-abi="1"$/m,
   );
   assert.match(
-    fs.readFileSync(path.join(appRoot, 'Dockerfile.nosh'), 'utf8'),
+    fs.readFileSync(path.join(appRoot, 'docker/Dockerfile.nosh'), 'utf8'),
     /^LABEL io\.notty\.guard\.policy-tooling-abi="1"$/m,
   );
   assert.deepEqual(
@@ -525,7 +544,8 @@ test('runner spec mounts trusted auth state and injects only its gateway binding
   assert.ok(runner.spec.Env.includes(
     `NOTTY_GUARD_GATEWAY_PEER_IP=${gatewayPeerIp}`,
   ));
-  assert.ok(runner.spec.Env.includes(`NOTTY_GUARD_GATEWAY_TOKEN=${gatewayToken}`));
+  assert.equal(runner.spec.Env.some((entry) => entry.startsWith('NOTTY_GUARD_GATEWAY_TOKEN=')), false);
+  assert.equal(JSON.stringify(runner.spec).includes(gatewayToken), false);
   assert.ok(runner.spec.Env.includes('NOTTY_BASIC_AUTH_ENABLED=false'));
   assert.ok(runner.spec.Env.includes('NOTTY_GUARD_MTLS=true'));
   assert.ok(runner.spec.Env.includes('NOTTY_MCP_SPAWN_OTP_ENABLED=true'));
@@ -684,7 +704,7 @@ test('runner gate uses a non-login shell and defers the app until release', asyn
     imageDigest: 'sha256:test',
     name: 'gate-order',
     workdir,
-    startApp: true,
+    command: ['node', '/app/fixture-app.js'],
   });
 
   assert.deepEqual(runner.spec.Entrypoint, ['/bin/sh', '-c']);
@@ -710,7 +730,7 @@ test('runner gate uses a non-login shell and defers the app until release', asyn
   assert.ok(encodedCommand, 'gate must carry the deferred runner command');
   assert.deepEqual(
     JSON.parse(Buffer.from(encodedCommand, 'base64url').toString('utf8')),
-    ['/bin/bash', '-lc', 'cd "/app" && exec npm run start:next:sse'],
+    ['node', '/app/fixture-app.js'],
   );
 });
 
@@ -881,6 +901,7 @@ test('scoped learning reuses proven terminal namespaces before releasing a runne
   let mountVerification = null;
   let connected = false;
   let nullNetworkAttached = true;
+  let createdSpec = null;
   const fakeDocker = {
     async inspectImage() {
       operations.push('inspect-image');
@@ -900,6 +921,7 @@ test('scoped learning reuses proven terminal namespaces before releasing a runne
     },
     async createContainer(name, spec) {
       operations.push('create');
+      createdSpec = spec;
       assert.equal(spec.HostConfig.NetworkMode, 'none');
       assert.deepEqual(spec.NetworkingConfig.EndpointsConfig, {});
       assert.ok(
@@ -909,10 +931,7 @@ test('scoped learning reuses proven terminal namespaces before releasing a runne
         ),
       );
       assert.ok(spec.Env.includes('NOTTY_AUTH_STATE_DIR=/var/lib/notty-auth'));
-      assert.match(
-        spec.Env.find((entry) => entry.startsWith('NOTTY_GUARD_GATEWAY_TOKEN=')) || '',
-        /^NOTTY_GUARD_GATEWAY_TOKEN=[A-Za-z0-9_-]{43}$/,
-      );
+      assert.equal(spec.Env.some((entry) => entry.startsWith('NOTTY_GUARD_GATEWAY_TOKEN=')), false);
       assert.ok(
         spec.Env.includes('NOTTY_GUARD_GATEWAY_PEER_IP=10.240.0.1'),
         'scoped topology must authenticate the host-side Docker bridge peer',
@@ -924,17 +943,28 @@ test('scoped learning reuses proven terminal namespaces before releasing a runne
     },
     async inspectContainer() {
       operations.push('inspect-container');
+      const auditBind = createdSpec.HostConfig.Binds.find(
+        (entry) => entry.endsWith(':/run/nosh-audit.sock:ro'),
+      );
+      const [auditSource, auditTarget] = auditBind.split(':');
       return {
         Id: 'container-1',
         Image: 'sha256:image',
         State: { Running: true, Pid: 4242 },
         HostConfig: { NetworkMode: 'none' },
         Config: {
+          Env: createdSpec.Env,
           Labels: {
             'io.notty.guard.run-id': 'run-attach-order',
             'io.notty.guard.image-digest': 'sha256:image',
           },
         },
+        Mounts: [{
+          Type: 'bind',
+          Source: auditSource,
+          Destination: auditTarget,
+          RW: false,
+        }],
         NetworkSettings: {
           Networks: connected
             ? {
@@ -1048,6 +1078,7 @@ test('scoped learning reuses proven terminal namespaces before releasing a runne
       mountVerification = options;
     },
   });
+  t.after(() => service.closeAuditCapability('run-attach-order').catch(() => {}));
   await service.initialize();
   await store.writeRun({
     runId: 'historical-failed-removed',
@@ -1908,6 +1939,7 @@ test('scoped runner stays gated and is cleaned up when post-policy network attac
   const workdir = path.join(root, 'workspace');
   fs.mkdirSync(workdir);
   const operations = [];
+  let runnerSpec = null;
   const fakeDocker = {
     async inspectImage() {
       return {
@@ -1920,12 +1952,13 @@ test('scoped runner stays gated and is cleaned up when post-policy network attac
       };
     },
     async ensureInternalNetwork() {},
-    async createContainer() {
+    async createContainer(name, spec) {
+      runnerSpec = spec;
       return { Id: 'container-2' };
     },
     async startContainer() {},
     async inspectContainer() {
-      return {
+      return withAuditInspection({
         Id: 'container-2',
         Image: 'sha256:image',
         State: { Running: true, Pid: 4243 },
@@ -1938,7 +1971,7 @@ test('scoped runner stays gated and is cleaned up when post-policy network attac
         NetworkSettings: {
           Networks: {},
         },
-      };
+      }, runnerSpec);
     },
     async connectNetwork() {
       operations.push('connect-network');
@@ -2070,6 +2103,7 @@ test('scoped startup failure retains BPF and network controls when only pause su
   const workdir = path.join(root, 'workspace');
   fs.mkdirSync(workdir);
   const operations = [];
+  let runnerSpec = null;
   const docker = {
     async inspectImage() {
       return {
@@ -2081,12 +2115,13 @@ test('scoped startup failure retains BPF and network controls when only pause su
         },
       };
     },
-    async createContainer() {
+    async createContainer(name, spec) {
+      runnerSpec = spec;
       return { Id: 'container-pause-only' };
     },
     async startContainer() {},
     async inspectContainer() {
-      return {
+      return withAuditInspection({
         Id: 'container-pause-only',
         Image: 'sha256:image',
         State: { Running: true, Pid: 4250 },
@@ -2097,7 +2132,7 @@ test('scoped startup failure retains BPF and network controls when only pause su
           },
         },
         NetworkSettings: { Networks: {} },
-      };
+      }, runnerSpec);
     },
     async connectNetwork() {
       operations.push('connect-network');
@@ -2231,6 +2266,7 @@ test('start failure keeps every control attached when containment fails', async 
   const workdir = path.join(root, 'workspace');
   fs.mkdirSync(workdir);
   const operations = [];
+  let runnerSpec = null;
   const { GuardStateStore } = await importModule('lib/guardd/state-store.js');
   const { GuardService } = await importModule('lib/guardd/service.js');
   const store = new GuardStateStore(path.join(root, 'state'));
@@ -2261,12 +2297,13 @@ test('start failure keeps every control attached when containment fails', async 
           },
         };
       },
-      async createContainer() {
+      async createContainer(name, spec) {
+        runnerSpec = spec;
         return { Id: 'container-start-containment' };
       },
       async startContainer() {},
       async inspectContainer() {
-        return {
+        return withAuditInspection({
           Id: 'container-start-containment',
           Image: 'sha256:image',
           State: { Running: true, Pid: 7000 },
@@ -2281,7 +2318,7 @@ test('start failure keeps every control attached when containment fails', async 
               'nosh-guard-start': { IPAddress: '10.240.7.3' },
             },
           },
-        };
+        }, runnerSpec);
       },
       async stopContainer() {
         operations.push('stop');
@@ -3484,16 +3521,21 @@ test('public build CLI scopes and validates HTTP capture before delegation', (t)
   assert.equal(direct.status, 0, `${direct.stdout}${direct.stderr}`);
   assert.equal(JSON.parse(direct.stdout).httpCapture, 'mitmproxy');
 
-  const invalid = run([
+  const withBurp = run([
     'build', 'net', 'learn', '--http-capture', 'burp', '--dry-run', context,
   ]);
+  assert.equal(withBurp.status, 0, withBurp.stderr);
+  assert.match(withBurp.stdout, /--http-capture burp/);
+  const invalid = run([
+    'build', 'net', 'learn', '--http-capture', 'unknown', '--dry-run', context,
+  ]);
   assert.notEqual(invalid.status, 0);
-  assert.match(invalid.stderr, /invalid --http-capture: burp/);
+  assert.match(invalid.stderr, /invalid --http-capture: unknown/);
 
   const directInvalid = childProcess.spawnSync(
     path.join(appRoot, 'bin', 'nosh-guard'),
     [
-      'build', 'net', 'learn', '--http-capture', 'burp', '--dry-run', context,
+      'build', 'net', 'learn', '--http-capture', 'unknown', '--dry-run', context,
     ],
     {
       cwd: context,
@@ -3504,7 +3546,7 @@ test('public build CLI scopes and validates HTTP capture before delegation', (t)
   assert.notEqual(directInvalid.status, 0);
   assert.match(
     directInvalid.stderr,
-    /--http-capture must be none or mitmproxy/,
+    /none, mitmproxy, or burp/,
   );
 
   const duplicate = run([
@@ -3520,16 +3562,13 @@ test('public build CLI scopes and validates HTTP capture before delegation', (t)
   assert.notEqual(duplicate.status, 0);
   assert.match(duplicate.stderr, /--http-capture may be specified only once/);
 
-  const wrongMode = run([
+  const profiled = run([
     'build', 'profile', '--http-capture', 'mitmproxy', '--dry-run', context,
   ]);
-  assert.notEqual(wrongMode.status, 0);
-  assert.match(
-    wrongMode.stderr,
-    /--http-capture is supported only by nosh build net learn/,
-  );
+  assert.equal(profiled.status, 0, `${profiled.stdout}${profiled.stderr}`);
+  assert.match(profiled.stdout, /nosh-guard build profile --http-capture mitmproxy .* --dry-run\s*$/);
 
-  const directWrongMode = childProcess.spawnSync(
+  const directProfile = childProcess.spawnSync(
     path.join(appRoot, 'bin', 'nosh-guard'),
     [
       'build', 'profile', '--http-capture', 'mitmproxy', '--dry-run', context,
@@ -3540,15 +3579,13 @@ test('public build CLI scopes and validates HTTP capture before delegation', (t)
       env: { PATH: process.env.PATH, HOME: home },
     },
   );
-  assert.notEqual(directWrongMode.status, 0);
-  assert.match(
-    directWrongMode.stderr,
-    /build profile does not support --http-capture/,
-  );
+  assert.equal(directProfile.status, 0, `${directProfile.stdout}${directProfile.stderr}`);
+  assert.equal(JSON.parse(directProfile.stdout).httpCapture, 'mitmproxy');
+  assert.equal(JSON.parse(directProfile.stdout).mode, 'build-profile');
 
   const help = run(['build', 'net', 'learn', '--help']);
   assert.equal(help.status, 0, `${help.stdout}${help.stderr}`);
-  assert.match(help.stdout, /--http-capture MODE\s+none \(default\) or mitmproxy/);
+  assert.match(help.stdout, /--http-capture MODE\s+none \(default\), mitmproxy, or burp/);
 
   const directHelp = childProcess.spawnSync(
     path.join(appRoot, 'bin', 'nosh-guard'),
@@ -3566,7 +3603,7 @@ test('public build CLI scopes and validates HTTP capture before delegation', (t)
   );
   assert.match(
     directHelp.stdout,
-    /--http-capture MODE\s+With net learn: none \(default\) or mitmproxy/,
+    /--http-capture MODE\s+none \(default\), mitmproxy, or burp/,
   );
 });
 

@@ -15,13 +15,13 @@ const {
   codexPermissionModeFromArgs,
   commandExists,
   createLayoutSnapshot,
-  createSessionManager,
+  createSessionManager: baseCreateSessionManager,
   defaultAgySafetyArgs,
   defaultClaudeSafetyArgs,
   defaultCodexPermissionMode,
   defaultCodexSafetyArgs,
   killTmuxSession,
-  launchTmuxAgent,
+  launchTmuxAgent: baseLaunchTmuxAgent,
   newPaneOutput,
   normalizeCodexPermissionMode,
   normalizeAgentThink,
@@ -34,6 +34,70 @@ const {
   tmuxSessionOwnedBy,
   validateNoshProfiles,
 } = require('../lib/collab/session.cjs');
+
+// These suites mock every process launch. A synthetic path verifies credential
+// delivery without reading a real capability or contacting a provider.
+const fixtureCredentialFile = '/fixture/collab-agent.json';
+const fixtureBridgeArgs = ['/app/collab.cjs', 'mcp', '--credential-file', fixtureCredentialFile,
+  '--socket', '/run/notty-collab/mcp.sock'];
+const fixtureMcpConfig = `mcp_servers.${COLLAB_SESSION_MCP_SERVER}={command="node",args=${JSON.stringify(fixtureBridgeArgs)}}`;
+const launchTmuxAgent = (agent, options) => baseLaunchTmuxAgent(agent, { credentialFile: fixtureCredentialFile, ...options });
+const createSessionManager = options => baseCreateSessionManager({ credentialFile: fixtureCredentialFile, ...options });
+
+test('paired RUN launches and resumes in broker cwd without changing the logical workspace', async t => {
+  const broker = require('../lib/workloadBrokerClient.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notty-collab-run-cwd-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workspaceRoot = path.join(root, 'unmounted-host-project');
+  const executionCwd = path.join(root, 'image-app');
+  const stateDir = path.join(root, 'service-state');
+  const manifestPath = path.join(root, 'session.json');
+  fs.mkdirSync(executionCwd);
+  fs.mkdirSync(stateDir, { mode: 0o700 });
+  const calls = [];
+  let tmuxAlive = false;
+  t.mock.method(broker, 'enabled', () => true);
+  t.mock.method(broker, 'requestSync', operation => {
+    assert.equal(operation, 'health');
+    return { ready: true, protocol: 1, cwd: executionCwd };
+  });
+  t.mock.method(childProcess, 'spawnSync', (command, args) => {
+    calls.push({ command, args });
+    if (command === 'tmux' && args[0] === 'new-session') tmuxAlive = true;
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  const threadLookups = [];
+  const manager = createSessionManager({
+    workspaceRoot, manifestPath, stateDir, environment: {}, codexBin: '/fixture/codex',
+    configStore: { load: () => ({ resolved: {
+      defaultTemplate: 'one', layouts: { grid: { mode: 'grid' } },
+      prompts: { coder: { role: 'coder', instructions: 'Check the fixture.' } },
+      templates: { one: { layout: 'grid', defaultCoordinatorMode: 'human', requiredNoshProfiles: [],
+        agents: [{ prompt: 'coder', harness: 'codex', backend: 'default', model: 'fixture-model', think: 'low' }] } },
+    } }) },
+    tmuxSessionExists: () => tmuxAlive,
+    tmuxSessionOwnedBy: () => tmuxAlive,
+    killTmuxSession: () => { tmuxAlive = false; return { status: 0 }; },
+    readAgentOutput: () => '',
+    resolveCodexThreadId: async options => {
+      threadLookups.push(options.cwd);
+      return '11111111-1111-4111-8111-111111111111';
+    },
+  });
+  const session = await manager.create({ coordinatorMode: 'human' });
+  assert.equal(session.status, 'running');
+  assert.equal(manager.workspaceRoot, workspaceRoot);
+  assert.equal(session.workspaceRoot, workspaceRoot);
+  assert.equal(manager.tasks().project, workspaceRoot);
+  assert.equal(fs.existsSync(workspaceRoot), false);
+  assert.ok(session.agents[0].initialPrompt.includes(`Work only inside ${executionCwd}`));
+  await manager.relaunch('coder', { permissionMode: CODEX_PERMISSION_MODES.BYPASS });
+  const launches = calls.filter(call => call.command === 'tmux' && call.args[0] === 'new-session');
+  assert.equal(launches.length, 2);
+  for (const launch of launches) assert.equal(launch.args[launch.args.indexOf('-c') + 1], executionCwd);
+  assert.deepEqual(threadLookups, [executionCwd]);
+  assert.equal(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).workspaceRoot, workspaceRoot);
+});
 
 test('pane health scans classify only output added after the previous snapshot', () => {
   const previous = 'ready\nHTTP 429 rate limited\nwaiting';
@@ -124,7 +188,7 @@ test('agent launch does not apply the probe timeout to the detached launch comma
   assert.equal(Object.hasOwn(calls[0].options, 'timeout'), false);
   assert.ok(calls[0].args.includes(`COLLAB_MCP_SERVER=${COLLAB_SESSION_MCP_SERVER}`));
   assert.ok(calls[0].args.includes(
-    `mcp_servers.${COLLAB_SESSION_MCP_SERVER}.url="http://127.0.0.1:1337/mcp"`,
+    fixtureMcpConfig,
   ));
   assert.equal(calls[0].args.some((arg) => arg.startsWith('mcp_servers.collab.url=')), false);
   assert.deepEqual(defaultCodexSafetyArgs({}), [
@@ -143,6 +207,75 @@ test('agent launch does not apply the probe timeout to the detached launch comma
   assert.ok(calls[0].args.includes('on-request'));
   assert.equal(calls[1].options.timeout, QUICK_COMMAND_TIMEOUT_MS);
   assert.equal(calls[2].options.timeout, QUICK_COMMAND_TIMEOUT_MS);
+});
+
+test('managed launch issues scoped credentials, keeps tokens out of argv, and revokes failed launches', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-launch-capability-'));
+  const { createCapabilityStore } = require('../lib/collab/capabilities.cjs');
+  const store = createCapabilityStore({ stateDir: path.join(root, 'state'), workspaceRoot: root });
+  const previousDirectory = process.env.NOTTY_CLIENT_RUNTIME_DIR;
+  process.env.NOTTY_CLIENT_RUNTIME_DIR = path.join(root, 'client');
+  const originalSpawnSync = childProcess.spawnSync;
+  const calls = [];
+  let fail = false;
+  childProcess.spawnSync = (command, args, options) => {
+    calls.push({ command, args, options });
+    return { status: fail && args[0] === 'new-session' ? 1 : 0, stdout: '', stderr: fail ? 'fixture launch failed' : '' };
+  };
+  t.after(() => {
+    childProcess.spawnSync = originalSpawnSync;
+    if (previousDirectory === undefined) delete process.env.NOTTY_CLIENT_RUNTIME_DIR;
+    else process.env.NOTTY_CLIENT_RUNTIME_DIR = previousDirectory;
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const options = { capabilityStore: store, channel: 'assigned-channel', environment: {},
+    mcpUrl: 'http://127.0.0.1:1337/mcp', prompts: { coder: { instructions: 'Fixture task.' } },
+    sessionId: 'fixture-session', workspaceRoot: root };
+  const agent = { identity: 'fixture-agent', role: 'coder', prompt: 'coder', model: 'fixture-model', tmuxTarget: 'fixture-pane' };
+  baseLaunchTmuxAgent(agent, options);
+  const credential = JSON.parse(fs.readFileSync(agent.credentialFile, 'utf8'));
+  const principal = store.authenticate(credential.token);
+  assert.equal(principal.id, agent.principalId);
+  assert.equal(principal.sessionId, 'fixture-session');
+  assert.deepEqual(principal.channels, ['assigned-channel']);
+  assert.deepEqual(principal.tmuxRead, []);
+  assert.deepEqual(principal.tmuxWrite, []);
+  assert.equal(fs.statSync(agent.credentialFile).mode & 0o777, 0o600);
+  assert.equal(JSON.stringify(calls).includes(credential.token), false);
+  assert.ok(JSON.stringify(calls).includes(agent.credentialFile));
+  const previousFile = agent.credentialFile;
+  baseLaunchTmuxAgent(agent, options);
+  assert.equal(fs.existsSync(previousFile), false);
+  assert.notEqual(agent.credentialFile, previousFile);
+  assert.throws(() => store.authenticate(credential.token), /revoked/);
+  fail = true;
+  const failed = { ...agent, identity: 'failed-agent', tmuxTarget: 'failed-pane' };
+  assert.throws(() => baseLaunchTmuxAgent(failed, options), /fixture launch failed/);
+  assert.equal(store.get(failed.principalId), null);
+  assert.equal(fs.existsSync(failed.credentialFile), false);
+});
+
+test('exclusive credential creation failure preserves the existing private file', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-credential-collision-'));
+  const previous = process.env.NOTTY_CLIENT_RUNTIME_DIR;
+  process.env.NOTTY_CLIENT_RUNTIME_DIR = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.NOTTY_CLIENT_RUNTIME_DIR;
+    else process.env.NOTTY_CLIENT_RUNTIME_DIR = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(root, 'agents'), { mode: 0o700 });
+  const id = '00000000-0000-4000-8000-000000000000';
+  const filename = path.join(root, 'agents', `${id}.json`);
+  fs.writeFileSync(filename, 'existing service data', { mode: 0o600 });
+  let revoked = false;
+  const store = { list: () => [], revokeByLabel() {}, issue: () => ({ token: 'x'.repeat(43), principal: { id } }), revoke() { revoked = true; } };
+  assert.throws(() => baseLaunchTmuxAgent({ identity: 'fixture', role: 'coder', model: 'fixture' }, {
+    capabilityStore: store, channel: 'lobby', sessionId: 'fixture', environment: {}, prompts: {},
+  }), /exist/);
+  assert.equal(revoked, true);
+  assert.equal(fs.readFileSync(filename, 'utf8'), 'existing service data');
 });
 
 test('Codex permission defaults use full access only for containers or an explicit opt-in', () => {
@@ -282,6 +415,7 @@ test('Codex resume launch places permission flags before resume and the thread i
   const codexBin = '/opt/codex';
   const mcpUrl = 'http://127.0.0.1:1337/mcp';
   const threadId = '019f0000-0000-7000-8000-000000000001';
+  const resumePrompt = require('../lib/agentDependencyPolicy.cjs').dependencyPolicy;
   launchTmuxAgent({
     identity: 'coder',
     role: 'coder',
@@ -298,6 +432,7 @@ test('Codex resume launch places permission flags before resume and the thread i
     mcpUrl,
     prompts: { coder: { instructions: 'Implement the task.' } },
     resumeSessionId: threadId,
+    resumePrompt,
     sessionId: 'session-test',
     workspaceRoot: '/workspace',
   });
@@ -308,70 +443,30 @@ test('Codex resume launch places permission flags before resume and the thread i
   assert.deepEqual(launchArgs.slice(codexIndex), [
     codexBin,
     '-m', 'gpt-5.4',
-    '-c', `mcp_servers.${COLLAB_SESSION_MCP_SERVER}.url=${JSON.stringify(mcpUrl)}`,
+    '-c', fixtureMcpConfig,
     '-c', 'model_reasoning_effort="high"',
     '--dangerously-bypass-approvals-and-sandbox',
-    'resume', threadId,
+    'resume', threadId, resumePrompt,
   ]);
   assert.equal(launchArgs.includes('--sandbox'), false);
   assert.equal(launchArgs.some((arg) => /Implement the task\./.test(arg)), false);
 });
 
-test('Agy launch preserves a spaced model and uses its SSE-safe argv and environment', (t) => {
+test('Agy launch fails closed until an authenticated configuration contract is available', (t) => {
   const originalSpawnSync = childProcess.spawnSync;
   const calls = [];
-  childProcess.spawnSync = (command, args, options) => {
-    calls.push({ command, args, options });
-    return { status: 0, stdout: '', stderr: '' };
-  };
-  t.after(() => {
-    childProcess.spawnSync = originalSpawnSync;
-  });
-
-  const model = 'Claude Opus 4.6 (Thinking)';
-  const sseUrl = 'http://127.0.0.1:1337/sse';
-  launchTmuxAgent({
-    identity: 'agy-coder',
-    role: 'coder',
-    runtime: 'agy',
-    prompt: 'coder',
-    model,
-    think: 'high',
-    tmuxTarget: 'collab-test-agy-coder',
+  childProcess.spawnSync = (...args) => { calls.push(args); return { status: 0, stdout: '', stderr: '' }; };
+  t.after(() => { childProcess.spawnSync = originalSpawnSync; });
+  assert.throws(() => launchTmuxAgent({
+    identity: 'agy-coder', role: 'coder', runtime: 'agy', prompt: 'coder',
+    model: 'Claude Opus 4.6 (Thinking)', think: 'high', tmuxTarget: 'collab-test-agy-coder',
   }, {
-    agyBin: '/opt/agy/bin/agy',
-    channel: 'lobby',
-    environment: {},
-    mcpUrl: sseUrl,
-    prompts: { coder: { instructions: 'Implement the task.' } },
-    sessionId: 'session-test',
-    workspaceRoot: '/workspace',
-  });
-
-  const launchArgs = calls[0].args;
-  assert.equal(calls[0].command, 'tmux');
-  assert.equal(launchArgs[0], 'new-session');
-  assert.ok(launchArgs.includes('COLLAB_RUNTIME=agy'));
-  assert.ok(launchArgs.includes(`COLLAB_MODEL=${model}`));
-  assert.ok(launchArgs.includes('COLLAB_THINK=high'));
-  assert.ok(launchArgs.includes(`COLLAB_MCP_URL=${sseUrl}`));
-
-  const agyIndex = launchArgs.indexOf('/opt/agy/bin/agy');
-  assert.notEqual(agyIndex, -1);
-  const agyArgs = launchArgs.slice(agyIndex + 1);
-  assert.equal(agyArgs[agyArgs.indexOf('--model') + 1], model);
-  assert.equal(agyArgs.filter((arg) => arg === model).length, 1);
-  assert.equal(agyArgs[agyArgs.indexOf('--effort') + 1], 'high');
+    agyBin: '/opt/agy/bin/agy', channel: 'lobby', environment: {},
+    mcpUrl: 'http://127.0.0.1:1337/sse', prompts: { coder: { instructions: 'Implement the task.' } },
+    sessionId: 'session-test', workspaceRoot: '/workspace',
+  }), /Agy authenticated MCP configuration is unavailable/);
+  assert.equal(calls.length, 0, 'unsupported auth must fail before tmux or agent startup');
   assert.deepEqual(defaultAgySafetyArgs({}), ['--mode', 'accept-edits', '--sandbox']);
-  assert.ok(agyArgs.includes('--mode'));
-  assert.ok(agyArgs.includes('accept-edits'));
-  assert.ok(agyArgs.includes('--sandbox'));
-  assert.ok(agyArgs.includes('--prompt-interactive'));
-  assert.match(agyArgs[agyArgs.indexOf('--prompt-interactive') + 1], /http:\/\/127\.0\.0\.1:1337\/sse/);
-  assert.equal(agyArgs.includes('-c'), false);
-  assert.equal(agyArgs.some((arg) => arg.startsWith('mcp_servers.')), false);
-  assert.equal(calls[1].options.timeout, QUICK_COMMAND_TIMEOUT_MS);
-  assert.equal(calls[2].options.timeout, QUICK_COMMAND_TIMEOUT_MS);
 });
 
 test('Claude launch uses the hosted agent with process-scoped MCP and effort settings', (t) => {
@@ -418,8 +513,10 @@ test('Claude launch uses the hosted agent with process-scoped MCP and effort set
     '/opt/claude', '--model', 'sonnet', '--effort', 'low',
   ]);
   const mcpConfig = JSON.parse(claudeArgs[claudeArgs.indexOf('--mcp-config') + 1]);
-  assert.equal(mcpConfig.mcpServers[COLLAB_SESSION_MCP_SERVER].type, 'http');
-  assert.equal(mcpConfig.mcpServers[COLLAB_SESSION_MCP_SERVER].url, mcpUrl);
+  assert.deepEqual(mcpConfig.mcpServers[COLLAB_SESSION_MCP_SERVER], {
+    type: 'stdio', command: 'node', args: fixtureBridgeArgs,
+  });
+  assert.equal(JSON.stringify(mcpConfig).includes('Bearer '), false);
   assert.deepEqual(defaultClaudeSafetyArgs({}), ['--permission-mode', 'acceptEdits']);
   assert.deepEqual(
     defaultClaudeSafetyArgs({ NOTTY_COLLAB_UNSANDBOXED: 'true' }),
@@ -516,7 +613,7 @@ test('Ollama launch invokes Codex directly with its provider, reasoning, MCP, an
   assert.equal(launchArgs.some((value) => value.startsWith('MCP_SPAWN_OTP=')), false);
   assert.deepEqual(
     launchArgs.slice(launchArgs.indexOf('env') + 1, launchArgs.indexOf('MYID=ollama-coder')),
-    ['-i'],
+    ['-i'], // The direct development path does not have a sanitized workload broker.
   );
   assert.doesNotMatch(launchArgs.at(-1), /spawn OTP|MCP_SPAWN_OTP/i);
 
@@ -527,7 +624,7 @@ test('Ollama launch invokes Codex directly with its provider, reasoning, MCP, an
   assert.equal(runtimeArgs.includes('--oss'), false);
   assert.equal(runtimeArgs.includes('launch'), false);
 
-  const processMcpOverride = `mcp_servers.${COLLAB_SESSION_MCP_SERVER}.url=${JSON.stringify(mcpUrl)}`;
+  const processMcpOverride = fixtureMcpConfig;
   const codexTail = runtimeArgs.slice(providerArgs.length + 1);
   assert.deepEqual(codexTail.slice(0, 4), [
     '-c', processMcpOverride,
@@ -540,7 +637,7 @@ test('Ollama launch invokes Codex directly with its provider, reasoning, MCP, an
     'on-request',
   ]);
   assert.match(codexTail[8], /Implement the task\./);
-  assert.match(codexTail[8], /http:\/\/127\.0\.0\.1:1337\/mcp/);
+  assert.match(codexTail[8], /authenticated.*bridge/i);
   assert.doesNotMatch(codexTail[8], /spawn OTP|MCP_SPAWN_OTP/i);
   assert.equal(codexTail.length, 9);
   assert.equal(calls[1].options.timeout, QUICK_COMMAND_TIMEOUT_MS);
@@ -655,7 +752,7 @@ test('Think normalization follows each agent and model runtime capability', () =
   }
 });
 
-test('Ollama session preflight checks HTTP model availability and the Codex binary', (t) => {
+test('Ollama session preflight checks HTTP model availability and the Codex binary', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notty-collab-ollama-preflight-'));
   const workspaceRoot = path.join(root, 'workspace');
   const manifestPath = path.join(root, 'session.json');
@@ -742,8 +839,8 @@ test('Ollama session preflight checks HTTP model availability and the Codex bina
     configStore,
   });
 
-  assert.throws(
-    () => createManager().create({}),
+  await assert.rejects(
+    createManager().create({}),
     /unable to query Ollama.*unable to connect to Ollama/i,
   );
   assert.ok(calls.some((call) => (
@@ -753,8 +850,8 @@ test('Ollama session preflight checks HTTP model availability and the Codex bina
 
   calls.length = 0;
   ollamaAvailable = true;
-  assert.throws(
-    () => createManager().create({}),
+  await assert.rejects(
+    createManager().create({}),
     /codex is unavailable for ollama: codex unavailable/i,
   );
   assert.ok(calls.some((call) => (
@@ -775,7 +872,7 @@ test('Ollama session preflight checks HTTP model availability and the Codex bina
   assert.equal(fs.existsSync(manifestPath), false);
 });
 
-test('owned sessions distinguish a live agent from an occupied tmux target', () => {
+test('owned sessions distinguish a live agent from an occupied tmux target', async () => {
   const agent = {
     id: 'coder',
     identity: 'coder',
@@ -968,7 +1065,7 @@ test('human launch rosters reject coordinator-only teams and recalculate duplica
   );
 });
 
-test('human mode filters coordinator runtimes before preflight and launch', (t) => {
+test('human mode filters coordinator runtimes before preflight and launch', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notty-collab-human-preflight-'));
   const workspaceRoot = path.join(root, 'workspace');
   const manifestPath = path.join(root, 'session.json');
@@ -1047,7 +1144,7 @@ test('human mode filters coordinator runtimes before preflight and launch', (t) 
     tmuxSessionOwnedBy: (target) => tmuxSessions.has(target),
   });
 
-  const session = manager.create({ coordinatorMode: 'human' });
+  const session = await manager.create({ coordinatorMode: 'human' });
   assert.deepEqual(session.agents.map((agent) => agent.id), ['dev']);
   assert.deepEqual(session.templateSnapshot.agents, ['dev_codex_gpt-5.4']);
   assert.deepEqual(Object.keys(session.templateSnapshot.prompts), ['dev']);
@@ -1055,6 +1152,83 @@ test('human mode filters coordinator runtimes before preflight and launch', (t) 
   assert.equal(
     calls.filter((call) => call.command === 'tmux' && call.args[0] === 'new-session').length,
     1,
+  );
+});
+
+test('human session creation rolls back before launch when the audited task write fails', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notty-collab-audit-start-'));
+  const workspaceRoot = path.join(root, 'workspace');
+  const manifestPath = path.join(root, 'session.json');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const originalSpawnSync = childProcess.spawnSync;
+  const calls = [];
+  childProcess.spawnSync = (command, args) => {
+    calls.push({ command, args });
+    if (command === '/opt/codex') {
+      return { status: 0, stdout: 'codex-cli\n', stderr: '' };
+    }
+    if (command === 'tmux' && args[0] === 'has-session') {
+      return { status: 1, stdout: '', stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  t.after(() => {
+    childProcess.spawnSync = originalSpawnSync;
+  });
+
+  const events = [];
+  const manager = createSessionManager({
+    codexBin: '/opt/codex',
+    environment: { NOTTY_NOSH_PROFILES: '' },
+    workspaceRoot,
+    manifestPath,
+    configStore: {
+      load: () => ({
+        resolved: {
+          defaultTemplate: 'solo',
+          layouts: { grid: { label: 'Grid', mode: 'grid' } },
+          prompts: {
+            dev: { role: 'dev', coordinatorCapable: false },
+          },
+          templates: {
+            solo: {
+              layout: 'grid',
+              channel: 'lobby',
+              defaultCoordinatorMode: 'human',
+              requiredNoshProfiles: [],
+              agents: ['dev_codex_gpt-5.4'],
+            },
+          },
+        },
+      }),
+    },
+    eventHub: {
+      emit(type, data) {
+        const event = { type, data };
+        events.push(event);
+        return event;
+      },
+      async waitFor() {},
+    },
+    async postMessage() {
+      throw new Error('audit receipt unavailable');
+    },
+    tmuxSessionExists: () => false,
+    tmuxSessionOwnedBy: () => false,
+  });
+
+  await assert.rejects(
+    manager.create({ coordinatorMode: 'human', task: 'Ship the audited change.' }),
+    /audit receipt unavailable/,
+  );
+  assert.equal(fs.existsSync(manifestPath), false);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, 'session.changed');
+  assert.equal(
+    calls.some((call) => call.command === 'tmux' && call.args[0] === 'new-session'),
+    false,
   );
 });
 
@@ -1185,7 +1359,7 @@ test('permission relaunch resolves the exact thread before stopping and resumes 
   assert.deepEqual(launch.args.slice(codexIndex), [
     '/opt/codex',
     '-m', 'gpt-5.4',
-    '-c', `mcp_servers.${COLLAB_SESSION_MCP_SERVER}.url="http://127.0.0.1:1337/mcp"`,
+    '-c', fixtureMcpConfig,
     '-c', 'model_reasoning_effort="high"',
     '--dangerously-bypass-approvals-and-sandbox',
     'resume', runtimeSessionId,

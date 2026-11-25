@@ -1,1 +1,1 @@
-export { default } from './policy-review';
+export { default } from '../components/setup/SetupPage';

@@ -27,11 +27,11 @@ selection does not install agent CLIs into an arbitrary application image.
 ## Agent homes
 
 ```bash
-nosh init --step learn --workload dev
+nosh net learn --workload dev
 nosh --workdir /absolute/other-repository
 nosh --agents codex
 nosh --agents none
-nosh init --step learn --agents codex --codex-home /absolute/custom-codex
+nosh net learn --agents codex --codex-home /absolute/custom-codex
 ```
 
 `--agents auto` is the default: use existing `~/.codex`, `~/.claude`, and
@@ -52,14 +52,31 @@ sudo /opt/notty/bin/nosh-guard net learn --workload dev \
 ```
 
 Guard resolves the invoking user from numeric sudo identity and mounts agent
-state under `/home/nosh-guard`, with `CODEX_HOME` set accordingly. State is
-read/write, including authentication and configuration. Guard validates
+state under `/home/nosh-guard`, with `CODEX_HOME` set accordingly. Codex uses a
+private composed home: profile credentials and configuration are always
+read-only, while allowlisted application state remains writable. Guard validates
 ownership, canonical paths, directory identity, and the live mounts before
 releasing the runner. World-writable state and symlinked source paths
 are rejected. Credential contents are neither hashed nor exported as policy
-evidence. Replacing a home directory or changing the selected homes requires
-new learning; ordinary credential-file refresh inside a mounted directory
-does not.
+evidence. Changing input generations requires stopped workloads and a host-side
+refresh; old file binds are never acknowledged as refreshed credentials.
+
+## Codex input and state protection
+
+Codex mounts the full host profile read/write in Docker, Guard, and QEMU. All
+sessions, archives, indexes, settings, credentials, skills, and plugins use that
+single directory. Version 3 manifests bind directory identities and mount modes;
+they do not snapshot contents or copy state into `~/.local/state/nosh/codex`.
+External skills directories retain their separate `--agent-skills` preference.
+
+The host BPF session monitor marks regular session files append-only. This is
+asynchronous, best-effort protection: launch warns and continues if monitoring
+is unavailable or degraded. Credentials and other profile files remain writable.
+See [monitor setup and limitations](../bpf/nosh_sessions/README.md).
+
+Recreate containers and VMs using the former mount layout. Preserve any old
+container-only history before removing its former local-state directory. Nosh
+never deletes or merges that history automatically.
 
 ## Separate workspace policies
 
@@ -114,7 +131,7 @@ and Gemini; select at most one revision per agent:
 ```bash
 baseline="$HOME/.config/nosh/codex-v1.json"
 digest=$(sha256sum "$baseline" | cut -d ' ' -f 1)
-nosh init --step learn --workload dev --agents codex \
+nosh net learn --workload dev --agents codex \
   --agent-baseline "$baseline@sha256:$digest"
 ```
 

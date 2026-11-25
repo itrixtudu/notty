@@ -385,6 +385,7 @@ export default function CollabPage() {
         <nav className={styles.primaryNav} aria-label="Primary">
           <Link href="/">Terminals</Link>
           <Link href="/collab" aria-current="page">Collab</Link>
+          <Link href="/audit">Audit</Link>
         </nav>
       </header>
 

@@ -24,23 +24,23 @@ function withHttpContext(req, route, fn) {
   );
 }
 
-export default function handler(req, res) {
+export default async function handler(req, res) {
   if (isTerminalLockdownEnabled()) {
     sendTerminalLockdownResponse(res);
     return;
   }
 
   if (req.method === 'GET') {
-    withHttpContext(req, 'GET /api/agents/messages', () => {
-      res.status(200).json(readAgentMessages(req.query || {}));
+    await withHttpContext(req, 'GET /api/agents/messages', async () => {
+      res.status(200).json(await readAgentMessages(req.query || {}));
     });
     return;
   }
 
   if (req.method === 'POST') {
     try {
-      withHttpContext(req, 'POST /api/agents/messages', () => {
-        const message = postCopilotMessage(req.body || {});
+      await withHttpContext(req, 'POST /api/agents/messages', async () => {
+        const message = await postCopilotMessage(req.body || {});
         res.status(201).json({ message });
       });
     } catch (err) {

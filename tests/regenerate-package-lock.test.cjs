@@ -8,8 +8,11 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '..');
 const hostScript = path.join(root, 'scripts/regenerate-package-lock.sh');
 const containerScript = path.join(root, 'scripts', 'regenerate-package-lock-container.sh');
-const dockerfilePath = path.join(root, 'Dockerfile.package-lock');
-const releaseAuditDockerfilePath = path.join(root, 'Dockerfile.release-audit');
+const dockerfilePath = path.join(root, 'docker/Dockerfile.package-lock');
+const releaseAuditDockerfilePath = path.join(root, 'docker/Dockerfile.release-audit');
+
+const hostScriptImplementation = path.join(root, 'scripts/release', path.basename(hostScript));
+const containerScriptImplementation = path.join(root, 'scripts/release', path.basename(containerScript));
 
 function run(command, args, options = {}) {
   return childProcess.spawnSync(command, args, {
@@ -27,10 +30,12 @@ function git(command, cwd, env) {
 function createFixture(tempRoot) {
   const fixture = path.join(tempRoot, 'checkout');
   fs.mkdirSync(path.join(fixture, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(fixture, 'docker'), { recursive: true });
+  fs.cpSync(path.join(root, 'scripts/release'), path.join(fixture, 'scripts/release'), { recursive: true });
   for (const [source, destination] of [
     [hostScript, path.join(fixture, 'scripts/regenerate-package-lock.sh')],
     [containerScript, path.join(fixture, 'scripts', 'regenerate-package-lock-container.sh')],
-    [dockerfilePath, path.join(fixture, 'Dockerfile.package-lock')],
+    [dockerfilePath, path.join(fixture, 'docker/Dockerfile.package-lock')],
     [path.join(root, 'package.json'), path.join(fixture, 'package.json')],
     [path.join(root, 'package-lock.json'), path.join(fixture, 'package-lock.json')],
   ]) {
@@ -59,7 +64,7 @@ function createFixture(tempRoot) {
 }
 
 test('package-lock entrypoints are executable and syntactically valid', () => {
-  for (const script of [hostScript, containerScript]) {
+  for (const script of [hostScript, containerScript, hostScriptImplementation, containerScriptImplementation]) {
     assert.notEqual(fs.statSync(script).mode & 0o111, 0, `${script} must be executable`);
     const result = run('bash', ['-n', script]);
     assert.equal(result.status, 0, result.stderr);
@@ -77,7 +82,7 @@ test('package-lock entrypoints are executable and syntactically valid', () => {
 });
 
 test('host wrapper cannot directly invoke a host Node package manager', () => {
-  const source = fs.readFileSync(hostScript, 'utf8');
+  const source = fs.readFileSync(hostScriptImplementation, 'utf8');
 
   assert.doesNotMatch(source, /^\s*(?:command\s+)?(?:npm|npx|node)\b/m);
   assert.doesNotMatch(source, /\$\(\s*(?:npm|npx|node)\b/);
@@ -91,8 +96,8 @@ test('host wrapper cannot directly invoke a host Node package manager', () => {
 test('generator image and runtime retain the intended isolation controls', () => {
   const dockerfile = fs.readFileSync(dockerfilePath, 'utf8');
   const releaseAuditDockerfile = fs.readFileSync(releaseAuditDockerfilePath, 'utf8');
-  const hostSource = fs.readFileSync(hostScript, 'utf8');
-  const helperSource = fs.readFileSync(containerScript, 'utf8');
+  const hostSource = fs.readFileSync(hostScriptImplementation, 'utf8');
+  const helperSource = fs.readFileSync(containerScriptImplementation, 'utf8');
   const imagePattern = /^ARG NODE_IMAGE=(node:24\.18\.0-bookworm-slim@sha256:[a-f0-9]{64})$/m;
 
   assert.match(dockerfile, imagePattern);
@@ -124,7 +129,10 @@ test('generator image and runtime retain the intended isolation controls', () =>
   assert.match(helperSource, /--allow-file=none/);
   assert.match(helperSource, /--allow-git=none/);
   assert.match(helperSource, /--allow-remote=none/);
-  assert.match(helperSource, /hostname !== 'registry\.npmjs\.org'/);
+  const validatorSource = fs.readFileSync(path.join(root, 'scripts/release/dependency-validators.mjs'), 'utf8');
+  assert.match(validatorSource, /hostname !== 'registry\.npmjs\.org'/);
+  assert.match(helperSource, /metadata lock-generation/);
+  assert.match(dockerfile, /COPY scripts\/release\/dependency-validators\.mjs/);
   assert.match(helperSource, /npm audit --omit=dev --json/);
   assert.match(helperSource, /3<&0 <<'NODE'/);
   assert.match(helperSource, /const framed = fs\.readFileSync\(3\);/);
@@ -260,6 +268,9 @@ case "\${1:-}" in
         io.notty.package-lock.run=*) printf '%s\n' "\${arg#*=}" >"$label_file" ;;
       esac
     done
+    test -f "$arg/scripts/release/dependency-validators.mjs"
+    test -f "$arg/scripts/release/regenerate-package-lock-container.sh"
+    command cp "$arg/scripts/release/dependency-validators.mjs" "$state/context-validator.mjs"
     : >"$image_file"
     exit 0
     ;;
@@ -308,6 +319,9 @@ case "\${1:-}" in
     if [ "$last" = validate ]; then
       command cat >"$state/validation-frame"
       [ "\${FAKE_VALIDATE_FAIL:-0}" != 1 ] || exit 42
+      if [ -n "\${FAKE_MUTATE_VALIDATOR:-}" ]; then
+        printf '\n// changed during validation\n' >>"$FAKE_MUTATE_VALIDATOR"
+      fi
       exit 0
     fi
     ;;
@@ -328,6 +342,8 @@ exit 99
   });
 
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(fs.readFileSync(path.join(stateDir, 'context-validator.mjs')),
+    fs.readFileSync(path.join(root, 'scripts/release/dependency-validators.mjs')));
   const validationFrame = fs.readFileSync(path.join(stateDir, 'validation-frame'));
   const frameNewline = validationFrame.indexOf(0x0a);
   assert.ok(frameNewline > 0 && frameNewline <= 20);
@@ -379,6 +395,21 @@ exit 99
   );
   assert.equal(fs.existsSync(path.join(stateDir, 'image')), false);
   assert.equal(fs.existsSync(path.join(stateDir, 'network')), false);
+  const changedImplementation = run('/bin/bash',
+    [path.join(fixture, 'scripts/regenerate-package-lock.sh'), '--replace-dirty-lock'], {
+      cwd: fixture,
+      env: {
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        FAKE_DOCKER_STATE: stateDir,
+        FAKE_LOCK_CANDIDATE: candidatePath,
+        FAKE_MUTATE_VALIDATOR: path.join(fixture, 'scripts/release/dependency-validators.mjs'),
+        TMPDIR: tempRoot,
+      },
+    });
+  assert.equal(changedImplementation.status, 1, changedImplementation.stdout + changedImplementation.stderr);
+  assert.match(changedImplementation.stderr, /generator implementation changed/);
+  assert.deepEqual(fs.readFileSync(lockPath), lockBeforeFailedValidation);
+
 });
 
 test('manifest records reviewed fixed dependency constraints', () => {

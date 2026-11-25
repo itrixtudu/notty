@@ -1,16 +1,27 @@
-# Nosh Policy Review
+# Nosh setup and policy review
 
-The managed image also includes `/setup`, opened with `nosh config`, for saved
-repository build/runtime/tool settings and copyable host commands. It uses a
-separate authenticated setup session; saving settings never activates policy.
-See [repository setup profiles](../docs/nosh-repository-config.md).
+`nosh setup` opens this application at an exact `http://127.0.0.1:<port>`
+origin. It combines the project editor, jobs and terminals, network review,
+and tool review. See [web setup](../docs/nosh-setup.md).
 
-This standalone Next.js application renders frozen Nosh semantic graphs as an
-eight-lane UML-style policy review. It imports the exact URL printed by
-`nosh review serve`, local `NoshSemanticGraph` JSON, preview-only Hubble JSONL,
-and integrity-chained live deltas. It exports a digest-bound
-`NoshPolicyDecisionSet`; signing and policy compilation remain outside the
-browser.
+The dedicated image is built from `docker/Dockerfile.nosh-setup` with the
+repository root as its context. The launcher builds a missing
+local image (`NOSH_SETUP_UI_IMAGE`, default `nosh-setup:latest`), checks its
+identity and setup ABI, and reuses existing images. Builds may acquire dependencies inside Docker.
+It runs the image with `--network none`; the only browser listener belongs to
+the user-owned Python host helper and binds to `127.0.0.1`. The helper proxies a
+private Unix socket. Docker, Guard, signing keys, and the user home are not
+mounted into the UI container.
+
+A short-lived single-use fragment token establishes the browser session.
+Requests require its cookie, the exact Host/Origin, and a mutation header.
+Network graphs are served through the same authenticated origin. Each review
+has its own server-selected ID, frozen inputs, and private output directory;
+concurrent sessions do not share process-global input/output paths.
+
+The graph editor preserves digest-bound `NoshPolicyDecisionSet` review.
+Signing, approval validation, and activation use existing host operations.
+Saving choices never activates a policy.
 
 ## Network review flow
 
@@ -20,7 +31,7 @@ JSON under **More options**. **Show remaining** finds unfinished choices.
 
 Open **Review selections**, enter the reviewer, acknowledge the review, and
 choose **Save reviewed policy**. Resolve any listed application prerequisites,
-then use **Copy apply command** to continue in the host terminal. Saving a
+then return to **Network** in setup for explicit Apply, or use **Copy apply command** in a host terminal. Saving a
 review does not activate it; the host verifies and signs the exact selection.
 Editing a finalized review removes its apply command until it is saved again.
 
@@ -40,28 +51,16 @@ nosh tools init
 nosh tools review --review /absolute/path/to/audit-report
 ```
 
-With no configured image, the launcher reuses a compatible local
-`nosh-policy-review:managed` image. Otherwise it offers to build a missing or
-outdated UI from this checkout using Docker. Accepting builds, remembers the
-exact image ID, and continues with the saved report. All package installation,
-tests, and compilation happen inside the build container. Build dependencies may
-be downloaded. Declining or a failed build leaves the report and existing image
-selection unchanged. To allow the build without a prompt, add `--build-ui`.
+Both commands open the same setup service and register the exact saved audit.
+No rescan or separate UI container is needed. `--no-browser` prints the URL.
+The UI receives frozen copies of the redacted inputs and optional original
+request evidence, with bounded private outputs. Saved decisions are returned
+to the original report by the host helper after checking their snapshot
+binding. Source history, active Codex configuration, signing keys, and Docker
+sockets remain outside the container.
 
-The exact ID is saved in the private
-`${XDG_CONFIG_HOME:-~/.config}/nosh/policy-review-images.conf` alongside the
-existing tooling selection; `NOSH_PROFILE_REVIEW_IMAGE_CONFIG` can select another
-absolute configuration path. An explicit `NOSH_POLICY_REVIEW_UI_IMAGE=sha256:…`
-override takes precedence and is never automatically replaced. If that override
-is stale, unset it to use automatic setup, or rebuild and provide a compatible ID.
-
-The launcher checks `io.notty.tool-review.ui-abi=1`, uses `--pull never`, publishes
-only on `127.0.0.1`, and prints the browser URL and container stop command. It
-mounts five redacted report files read-only and their private `review/` output
-directory writable. It does not mount history, active Codex configuration, or
-the Docker socket. Add `--no-browser` to `nosh tools review` to print the URL
-without opening a browser. Treat the token-bearing
-URL as private. Restart the launcher to reopen progress after stopping the container.
+Use `nosh setup stop --workdir /path/to/project` to stop the service. Saved
+reviews survive restart; reopen setup to resume them.
 
 Classify activity individually or use **Select all filtered** across pages
 and **Apply choice to selected**. Bulk actions display affected form/request
@@ -109,82 +108,23 @@ Browser acceptance after rebuilding the managed UI image:
 - Check completed review and blocked evidence show distinct statuses, and
   changing a saved decision immediately removes the old apply command.
 
-## Authoritative use
+## Authoritative use and development
 
-Do not use an arbitrary development server for a policy decision. The
-repository's authoritative handoff requires
-`NOSH_POLICY_REVIEW_UI_IMAGE=sha256:<approved-image-id>`, verifies
-`io.notty.policy-review.ui-abi=1`, starts that exact image with `--pull never`,
-places it and the trusted graph server on one dedicated internal Docker
-bridge, inspects both current addresses, waits for the container health check,
-and opens the dynamically attested `172.*` link:
+Use `nosh setup` or `./scripts/profile-build-and-review.sh --cache-mode cold`
+for operational review. The setup launcher verifies its exact local image,
+`io.notty.setup.ui-abi=1`, and the Unix-socket service health before exposing
+the loopback endpoint. Stop it with `nosh setup stop --workdir PATH`.
 
-```console
-./scripts/profile-build-and-review.sh --cache-mode cold
-```
+The image build entrypoint is `./scripts/build-nosh-setup.sh` from the repository
+root. Building is an explicit operator action. It runs the application tests
+and production build, then packages production dependencies, terminal assets,
+and the Unix-socket server. Provide missing dependencies before building.
 
-The wrapper prints separate stop commands for the reviewed UI and graph
-containers.
-
-## Development
-
-From the repository root on the host, recreate the Nosh development container
-with the reviewer's port published only on loopback:
-
-```console
-./scripts/nosh.sh recreate --no-start-app --publish 127.0.0.1:3001
-```
-
-Then, inside the attached Nosh shell, start the standalone application:
-
-```console
-cd policy-review
-npm run dev
-```
-
-Development defaults to loopback origins. Set `NOTTY_ALLOWED_DEV_ORIGINS` to
-the exact additional development hostname or IP when diagnostics require one;
-the managed production launcher does not use this development escape hatch.
-
-Stop and restart any existing development server before using this command;
-the lifecycle mode is fixed when the server process starts.
-
-Open `http://localhost:3001/policy-review`. This mutable development server is not an
-authoritative policy reviewer, regardless of which address opens it. The managed
-launcher uses the exact reviewed UI image and verifies graph and decision digests
-with Web Crypto when available or the tested in-bundle SHA-256 fallback on its
-local Docker bridge origin.
-
-Run all other package-manager commands inside a Nosh or other development
-container as well:
-
-```console
-npm ci --include=dev
-npm run test:run
-```
-
-For HMR or diagnostics only, Next.js development resources can accept another
-exact host. Set only the host or IP before startup:
-
-```console
-NOTTY_ALLOWED_DEV_ORIGINS=172.17.0.3 npm run dev
-```
-
-This escape hatch only enables development resources; it does not make the mutable
-development server authoritative. Use the managed launcher for policy review and
-DecisionSet export.
-
-For an isolated development build:
-
-```console
-docker build -t nosh-policy-review .
-docker run --rm -p 127.0.0.1:3000:3000 nosh-policy-review
-```
-
-The container build runs the standalone test suite and production build before
-copying only production dependencies and `.next` output into the runtime stage.
-Review and record its exact image ID before configuring it as the authoritative
-UI; never configure the mutable tag shown in this development example.
+Inside a development container, use `npm run test:run`, `npm run build`, or
+`npm run dev -- --hostname 127.0.0.1`. A development server can render the
+editors and inspect example/imported graphs, but does not have the host helper's
+session and action interfaces. It is not an authoritative review launcher.
+Run all package-manager commands inside containers.
 
 ## Temporal review
 
@@ -283,7 +223,7 @@ choices. **Save environment policy** writes `review/environment-policy.json`
 and prints its exact digest. The browser never activates host policy.
 
 Use `nosh tools check` and `nosh tools apply --policy-digest …` on the host,
-or the tool steps in `nosh init --advanced`. Nosh mounts the applied revision
+or **Tools** in `nosh setup`. Nosh mounts the applied revision
 read-only inside Docker and constrains the filesystem around stock Codex.
 Tool activity classifications remain informational. See
 [the full workflow and limits](../docs/nosh-tool-policy.md).

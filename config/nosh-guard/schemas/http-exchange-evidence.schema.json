@@ -9,6 +9,34 @@
     { "$ref": "#/$defs/stats" }
   ],
   "$defs": {
+    "bodyInspection": {
+      "type": "object", "additionalProperties": false,
+      "required": ["representation", "digest", "bytes", "complete", "scan"],
+      "properties": {
+        "representation": { "const": "http-entity" },
+        "digest": { "$ref": "#/$defs/nullableDigest" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "complete": { "type": "boolean" },
+        "scan": {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "bytes", "matches"],
+          "properties": {
+            "status": { "enum": ["complete", "disabled", "unsupported-content", "unsupported-encoding", "decode-error", "limit", "capacity", "interrupted"] },
+            "bytes": { "type": "integer", "minimum": 0, "maximum": 8388608 },
+            "matches": {
+              "type": "array", "maxItems": 32,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["id", "count"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" },
+                  "count": { "type": "integer", "minimum": 1, "maximum": 8388608 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "digest": {
       "type": "string",
       "pattern": "^sha256:[a-f0-9]{64}$"
@@ -90,6 +118,7 @@
         "displayUrl": { "type": "string", "minLength": 1, "maxLength": 8192 },
         "requestTargetDigest": { "$ref": "#/$defs/digest" },
         "requestBodyDigest": { "$ref": "#/$defs/nullableDigest" },
+        "bodyInspection": { "$ref": "#/$defs/bodyInspection" },
         "requestBodyBytes": { "$ref": "#/$defs/nullableBytes" },
         "representationHeadersDigest": { "$ref": "#/$defs/digest" },
         "credentialed": { "type": "boolean" },
@@ -178,6 +207,7 @@
         },
         "headersDigest": { "$ref": "#/$defs/nullableDigest" },
         "bodyDigest": { "$ref": "#/$defs/nullableDigest" },
+        "bodyInspection": { "$ref": "#/$defs/bodyInspection" },
         "bodyBytes": { "$ref": "#/$defs/nullableBytes" },
         "decodedBodyDigest": { "$ref": "#/$defs/nullableDigest" },
         "decodedBodyBytes": { "$ref": "#/$defs/nullableBytes" },
@@ -309,7 +339,7 @@
           "uniqueItems": true,
           "items": {
             "enum": [
-              "capture-error", "dropped-records", "incomplete-request-body",
+              "capture-error", "client-tls-failed", "server-tls-failed", "dropped-records", "incomplete-request-body",
               "incomplete-response-body", "interim-response", "manual-import", "missing-response",
               "opaque-connect", "oversized-body", "provider-loss", "range-response",
               "streaming-response", "tls-passthrough", "unmatched-dns", "unmatched-network"

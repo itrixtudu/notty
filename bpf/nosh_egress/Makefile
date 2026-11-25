@@ -12,7 +12,7 @@ SKELETON := $(BUILD_DIR)/nosh_egress.skel.h
 OBJECT_DIGEST_HEADER := $(BUILD_DIR)/nosh_egress_object_digest.h
 LOADER_SOURCE := loader/nosh_egress_loader.c
 LOADER_BINARY := $(BUILD_DIR)/nosh-egress-loader
-PREFIX ?= /usr/local
+PREFIX ?= /opt/notty
 LOADER_INSTALL_DIR ?= $(PREFIX)/libexec/nosh-guard
 
 UNAME_M := $(shell uname -m)

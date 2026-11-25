@@ -1,3 +1,4 @@
+import { reviewUrl } from '../../modules/setup/reviewUrl';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { usePolicyReviewStore } from '../../modules/policy-review/reviewStore';
 import { materializeDecisionSet, POLICY_REVIEW_TARGETS } from '../../modules/policy-review/semanticGraph';
@@ -7,9 +8,9 @@ import { createDraftAutosaver, explainReviewBlocker } from '../../modules/policy
 import styles from './PolicyReview.module.css';
 
 async function sessionRequest(url, document) {
-    const response = await fetch(url, { method: document ? 'POST' : 'GET',
+    const response = await fetch(reviewUrl(url), { method: document ? 'POST' : 'GET',
         credentials: 'same-origin', cache: 'no-store',
-        ...(document ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(document) } : {}) });
+        ...(document ? { headers: { 'Content-Type': 'application/json', 'X-Nosh-Setup': '1' }, body: JSON.stringify(document) } : {}) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Review could not be saved');
     return result;

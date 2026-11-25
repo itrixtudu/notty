@@ -112,7 +112,7 @@ host package-manager installation is needed:
 ```sh
 cd /path/to/notty
 ./scripts/build-nosh.sh
-./scripts/setup-nosh.sh
+./scripts/install-nosh-launchers.sh
 ```
 
 The setup command creates the `nosh` and development `nosh-guard` links. Use

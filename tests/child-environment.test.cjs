@@ -43,6 +43,10 @@ test('child environments remove server auth and every inherited OTP capability',
     NOTTY_COPILOT_MCP_URL: 'http://127.0.0.1/private-mcp',
     MCP_SPAWN_OTP: 'client-otp',
     COLLAB_AGENT_SPAWN_OTP: 'collab-otp',
+    NOTTY_SERVICE_STATE_DIR: '/private/service-state',
+    NOTTY_COLLAB_CREDENTIAL_FD: '3',
+    NOTTY_WORKLOAD_BROKER_SOCKET: '/private/broker.sock',
+    NOSH_PAIR_ID: 'service-pair-identity',
   };
 
   const child = sanitizeChildEnvironment(source, {

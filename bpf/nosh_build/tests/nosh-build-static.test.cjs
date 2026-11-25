@@ -521,11 +521,11 @@ test('Makefile builds one CO-RE object and installs the expected loader', () => 
 
 test('container release audit compiles all four BPF components without loading BPF', () => {
   const dockerfile = fs.readFileSync(
-    path.join(appRoot, 'Dockerfile.release-audit'),
+    path.join(appRoot, 'docker/Dockerfile.release-audit'),
     'utf8',
   );
   const audit = fs.readFileSync(
-    path.join(appRoot, 'scripts', 'release-audit-container.sh'),
+    path.join(appRoot, 'scripts', 'release', 'release-audit-container.sh'),
     'utf8',
   );
 

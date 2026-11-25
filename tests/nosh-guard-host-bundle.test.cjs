@@ -38,6 +38,7 @@ function walkJavaScript(relative) {
 }
 
 test('host bundle has a closed local JavaScript dependency graph', () => {
+  assert.match(read('scripts/install-nosh-guard-host-bundle.sh'), /payload\/lib\/guardd\/network-inputs\.js/);
   const files = [
     path.join(repository, 'scripts/nosh-gateway.mjs'),
     path.join(repository, 'scripts/nosh-guard.mjs'),
@@ -69,8 +70,8 @@ test('host bundle has a closed local JavaScript dependency graph', () => {
 });
 
 test('Guard toolchain image is pinned, non-root, and build-only', () => {
-  const image = read('Dockerfile.guard');
-  const bundleImage = read('Dockerfile.nosh-guard-host-bundle');
+  const image = read('docker/Dockerfile.guard');
+  const bundleImage = read('docker/Dockerfile.nosh-guard-host-bundle');
   const imagePattern = /^ARG NODE_IMAGE=(node:24\.18\.0-bookworm-slim@sha256:[a-f0-9]{64})$/m;
 
   assert.match(image, imagePattern);
@@ -110,18 +111,18 @@ test('Guard toolchain image is pinned, non-root, and build-only', () => {
 });
 
 test('containerized host bundle builder and installer preserve the privilege boundary', () => {
-  const hostBuilder = read('scripts/build-nosh-guard-host-bundle.sh');
-  const containerBuilder = read('scripts/build-nosh-guard-host-bundle-container.sh');
-  const containerEntrypoint = read('scripts/run-nosh-guard-host-bundle-container.sh');
-  const bundleImage = read('Dockerfile.nosh-guard-host-bundle');
-  const auditImage = read('Dockerfile.release-audit');
+  const hostBuilder = read('scripts/build/build-nosh-guard-host-bundle.sh');
+  const containerBuilder = read('scripts/build/build-nosh-guard-host-bundle-container.sh');
+  const containerEntrypoint = read('scripts/build/run-nosh-guard-host-bundle-container.sh');
+  const bundleImage = read('docker/Dockerfile.nosh-guard-host-bundle');
+  const auditImage = read('docker/Dockerfile.release-audit');
   const installer = read('scripts/install-nosh-guard-host-bundle.sh');
   const verifier = read('scripts/verify-nosh-guard-host-install.sh');
-  const cli = read('scripts/nosh-guard.mjs');
+  const cli = read('lib/guardd/cli/guard.mjs');
   const client = read('lib/guardd/client.js');
   const server = read('lib/guardd/server.js');
   const unit = read('deploy/systemd/nosh-guardd.service');
-  const runnerImage = read('Dockerfile.nosh');
+  const runnerImage = read('docker/Dockerfile.nosh');
   const dockerIgnore = read('.dockerignore');
   const npmIgnore = read('.npmignore');
 
@@ -384,7 +385,7 @@ test('containerized host bundle builder and installer preserve the privilege bou
   assert.match(installer, /verify_manifest_tree "\$INSTALL_STAGING" 'root-owned staging'/);
   assert.match(installer, /bundle changed while creating root-owned staging/);
   assert.match(installer, /-type f -links \+1/);
-  assert.match(installer, /PREFIX="\/usr\/local"/);
+  assert.match(installer, /PREFIX="\/opt\/notty"/);
   assert.match(installer, /INSTALL_BASE="\$PREFIX\/lib\/notty\/nosh-guard"/);
   assert.match(installer, /--prefix ABS/);
   assert.match(installer, /--prefix must be an absolute path other than/);
@@ -425,11 +426,29 @@ test('containerized host bundle builder and installer preserve the privilege bou
   assert.match(verifier, /receipt does not identify the current release/);
   assert.match(verifier, /render-nosh-guard-install\.mjs/);
   assert.match(installer, /payload\/libexec\/nosh-build\/nosh-url-loader/);
+  assert.match(installer, /payload\/libexec\/nosh-guard\/nosh-sessions-monitor/);
+  assert.match(installer, /payload\/lib\/guardd\/session-monitor\.js/);
+  assert.match(containerBuilder, /make -C "\$LOADER_BUILD_ROOT\/nosh_sessions" CLANG=clang-14 loader/);
+  assert.match(containerBuilder, /\$PAYLOAD_ROOT\/libexec\/nosh-guard\/nosh-sessions-monitor/);
+  assert.match(verifier, /\$CURRENT_ROOT\/payload\/libexec\/nosh-guard\/nosh-sessions-monitor/);
   assert.match(installer, /payload\/scripts\/nosh-mitmproxy-capture\.sh/);
   assert.match(installer, /payload\/scripts\/nosh-mitmproxy-addon\.py/);
   assert.match(containerBuilder, /nosh-mitmproxy-capture\.sh/);
   assert.match(containerBuilder, /nosh-mitmproxy-addon\.py/);
   assert.match(containerBuilder, /docs\/nosh-http-capture-contract\.md/);
+  assert.match(containerBuilder, /lib\/auditClient\.cjs/);
+  assert.match(containerBuilder, /cp -R .*lib\/audit/);
+  assert.ok(fs.statSync(path.join(repository, 'lib/audit/record.js')).isFile());
+  assert.match(containerBuilder, /nosh-audit-broker\.mjs/);
+  assert.match(containerBuilder, /nosh-audit-codex\.mjs/);
+  assert.match(containerBuilder, /nosh-qemu-audit\.mjs/);
+  assert.match(installer, /payload\/lib\/audit\/record\.js/);
+  assert.match(installer, /payload\/lib\/audit\/payload-chunks\.js/);
+  assert.match(installer, /payload\/lib\/guardd\/audit-ledger\.js/);
+  assert.match(installer, /payload\/lib\/guardd\/audit-network-evidence\.js/);
+  assert.match(installer, /payload\/lib\/guardd\/audit-server\.js/);
+  assert.match(installer, /payload\/scripts\/nosh-audit-codex\.mjs/);
+  assert.match(installer, /payload\/scripts\/nosh-qemu-audit\.mjs/);
   assert.match(verifier, /payload\/libexec\/nosh-build\/nosh-url-loader/);
   assert.doesNotMatch(
     verifier,
@@ -507,7 +526,7 @@ test('host bundle scripts are executable, syntactically valid, and container-bou
 });
 
 test('container mount-option probe is portable and matches exact option tokens', () => {
-  const containerBuilder = fs.readFileSync(containerBuilderPath, 'utf8');
+  const containerBuilder = read('scripts/build/build-nosh-guard-host-bundle-container.sh');
   const probeMatch = containerBuilder.match(
     /awk -v target="\$mount_target" -v required="\$required_option" '([\s\S]*?)'\s+\/proc\/self\/mountinfo/,
   );
@@ -620,7 +639,7 @@ exit 0
   assert.doesNotMatch(result.stdout, /host bundle: \/output\//);
   const invocation = fs.readFileSync(dockerLog, 'utf8');
   assert.match(invocation, /^arg=build$/m);
-  assert.match(invocation, /^arg=--pull$/m);
+  assert.match(invocation, /^arg=--pull=false$/m);
   assert.match(invocation, /^arg=notty-nosh-guard-host-bundle:node24\.18\.0$/m);
   assert.match(invocation, /^arg=run$/m);
   assert.match(invocation, /^arg=--read-only$/m);
@@ -789,4 +808,136 @@ fi
   fs.symlinkSync(`${base}-original`, base);
   assert.match(run().stderr, /unsafe pin base/);
   assert.equal(fs.readFileSync(path.join(`${base}-original`, 'existing-pin'), 'utf8'), 'preserve');
+});
+
+function installPreflightFixture(t) {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'nosh-install-preflight-'));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const installer = read('scripts/install-nosh-guard-host-bundle.sh');
+  const body = installer.slice(installer.indexOf('run_install() {'), installer.indexOf('\nmanaged_paths() {'));
+  const requiredMatch = body.match(/  for required in ([\s\S]*?)\n  do/);
+  assert.ok(requiredMatch, 'installer must preflight required payload files');
+  const required = requiredMatch[1].split(/\s+/).filter(value => value && value !== '\\');
+  const bundle = path.join(temporary, 'bundle');
+  for (const relative of [...required, 'manifest.sha256']) {
+    const filename = path.join(bundle, relative);
+    fs.mkdirSync(path.dirname(filename), { recursive: true });
+    fs.writeFileSync(filename, 'fixture\n');
+  }
+  const unit = path.join(temporary, 'nosh-guardd.service');
+  const mutations = path.join(temporary, 'mutations');
+  const script = path.join(temporary, 'preflight.sh');
+  fs.writeFileSync(script, `set -euo pipefail
+session_prepare_install() { :; }
+load_install_receipt() { return "\${TEST_RECEIPT_STATUS:-0}"; }
+verify_bundle() { :; }
+assert_safe_install_base() { :; }
+check_managed_directory() { :; }
+check_node_runtime() { return "\${TEST_NODE_STATUS:-0}"; }
+render_release_layout() { RENDER_STAGING="$BUNDLE_ROOT/rendered"; }
+check_config_preflight() { return "\${TEST_CONFIG_STATUS:-0}"; }
+check_operator_config() { :; }
+adopt_existing_sudoers_group() { SUDOERS_GROUP=fixture; }
+install_sudoers() { :; }
+metadata_value() {
+  case "$2" in
+    BUNDLE_FORMAT) printf '2' ;;
+    NOTTY_VERSION) printf '1.0.0' ;;
+    NODE_VERSION) printf 'v24.18.0' ;;
+    NODE_SHA256) printf '%064d' 0 ;;
+    ARCHITECTURE) uname -m ;;
+    *) return 99 ;;
+  esac
+}
+install() { printf 'install\\n' >>"$TEST_MUTATIONS"; return 99; }
+systemctl() { printf 'systemctl\\n' >>"$TEST_MUTATIONS"; return 99; }
+cp() { printf 'cp\\n' >>"$TEST_MUTATIONS"; return 99; }
+mv() { printf 'mv\\n' >>"$TEST_MUTATIONS"; return 99; }
+${body.replaceAll('/etc/systemd/system/nosh-guardd.service', unit)}
+run_install
+`);
+  const run = (overrides = {}) => childProcess.spawnSync('bash', [script], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      BUNDLE_ROOT: bundle,
+      ACTION: 'install',
+      PREFIX: '/opt/notty',
+      INSTALL_BASE: path.join(temporary, 'install'),
+      RELEASES_DIR: path.join(temporary, 'install/releases'),
+      CURRENT_LINK: path.join(temporary, 'install/current'),
+      RECEIPT_PRESENT: '0',
+      ENABLE_NOW: '0',
+      TEST_MUTATIONS: mutations,
+      ...overrides,
+    },
+  });
+  return { bundle, unit, mutations, required, run };
+}
+
+test('replacement preflight validates artifact and configuration without installing or stopping services', (t) => {
+  const fixture = installPreflightFixture(t);
+  const ready = fixture.run({ ACTION: 'preflight' });
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.match(ready.stdout, /replacement preflight passed/);
+  assert.equal(fs.existsSync(fixture.mutations), false);
+  for (const failure of [{ TEST_NODE_STATUS: '1' }, { TEST_CONFIG_STATUS: '1' }]) {
+    const rejected = fixture.run({ ACTION: 'preflight', ...failure });
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.equal(fs.existsSync(fixture.mutations), false);
+  }
+});
+
+test('missing Guard CLI implementations fail before installation or service mutations', (t) => {
+  const fixture = installPreflightFixture(t);
+  for (const name of [
+    'guard', 'gateway', 'fail-closed', 'tetragon-verify',
+    'audit-broker', 'audit-codex', 'qemu-audit',
+  ]) {
+    const relative = `payload/lib/guardd/cli/${name}.mjs`;
+    assert.ok(fixture.required.includes(relative), `${relative} must be preflighted`);
+    const filename = path.join(fixture.bundle, relative);
+    fs.unlinkSync(filename);
+    const result = fixture.run();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /required bundle file is missing/);
+    assert.ok(result.stderr.includes(relative), result.stderr);
+    assert.equal(fs.existsSync(fixture.mutations), false, 'preflight must not mutate host state');
+    fs.writeFileSync(filename, 'fixture\n');
+  }
+  const complete = fixture.run();
+  assert.equal(complete.status, 99, complete.stderr);
+  assert.equal(fs.readFileSync(fixture.mutations, 'utf8'), 'install\n');
+});
+
+test('unreceipted existing services block every prefix while clean installs pass preflight', (t) => {
+  const fixture = installPreflightFixture(t);
+  fs.writeFileSync(fixture.unit, 'existing service\n');
+  for (const prefix of ['/opt/notty', '/usr/local', '/opt/custom-nosh']) {
+    const result = fixture.run({ PREFIX: prefix, TEST_RECEIPT_STATUS: '1' });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /unreceipted Nosh unit already exists; refusing installation/);
+    assert.equal(fs.existsSync(fixture.mutations), false);
+  }
+  fs.unlinkSync(fixture.unit);
+  const clean = fixture.run({ TEST_RECEIPT_STATUS: '1' });
+  assert.equal(clean.status, 99, clean.stderr);
+  assert.equal(fs.readFileSync(fixture.mutations, 'utf8'), 'install\n');
+});
+
+test('host capture component includes the exact-owner build cancellation helper', () => {
+  assert.match(read('scripts/build/build-nosh-guard-host-bundle-container.sh'), /nosh-stop-burp-build\.py/);
+  assert.match(read('scripts/install-nosh-guard-host-bundle.sh'), /nosh-stop-burp-build\.py/);
+  assert.match(read('scripts/build/build-nosh-guard-host-bundle-container.sh'), /nosh-burp-monitor\.mjs/);
+  assert.match(read('scripts/install-nosh-guard-host-bundle.sh'), /nosh-burp-monitor\.mjs/);
+  assert.match(read('scripts/build/build-nosh-guard-host-bundle-container.sh'), /nosh-burp-ui-bridge\.mjs/);
+  assert.match(read('scripts/install-nosh-guard-host-bundle.sh'), /nosh-burp-ui-bridge\.mjs/);
+});
+
+
+test('reinstall ships bootstrap inventory and staged cleanup without installed capture routing', () => {
+  for (const file of ['scripts/build/build-nosh-guard-host-bundle-container.sh', 'scripts/install-nosh-guard-host-bundle.sh']) {
+    assert.match(read(file), /nosh-reinstall-burp-inventory\.py/);
+    assert.match(read(file), /nosh-reinstall-burp-stop\.mjs/);
+  }
 });

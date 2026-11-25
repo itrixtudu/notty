@@ -389,7 +389,7 @@ kernel is the recommended baseline. The host needs:
   installed under `PREFIX/libexec/nosh-guard/`, with bpffs mounted at
   `/sys/fs/bpf`, for scoped egress modes;
 - the version-1 `nosh-l4-loader` installed under
-  `PREFIX/libexec/nosh-guard/` (default prefix `/usr/local`);
+  `PREFIX/libexec/nosh-guard/` (default prefix `/opt/notty`);
 - the version-4 `nosh-build-loader` installed under
   `PREFIX/libexec/nosh-build/` and the root-owned build adapter file at
   `/etc/nosh-guard/build-adapters.json` when Docker builds will be profiled;
@@ -548,7 +548,7 @@ domains and revision with the result of reviewed learning runs. It documents
 and validates manager behavior; per-run enforcement consumes the approved
 `network-policy.yaml` artifact, not this example file directly.
 
-First run `./scripts/setup-nosh.sh` as the account that will use Nosh. It creates the
+First run `./scripts/install-nosh-launchers.sh` as the account that will use Nosh. It creates the
 user `nosh` and development `nosh-guard` links plus a strict mode-`0600` path
 record; it never invokes sudo. If the privileged Guard is absent, setup prints
 the reviewed bundle recipe below. `--guard-prefix /opt/notty` records a custom
@@ -651,7 +651,7 @@ installer, and removes its unprivileged work directory on exit.
 
 The root installer verifies a complete internal manifest before mutation,
 installs a versioned release below
-`PREFIX/lib/notty/nosh-guard/releases` (default prefix `/usr/local`),
+`PREFIX/lib/notty/nosh-guard/releases` (default prefix `/opt/notty`),
 atomically selects `current`, and deploys the rendered launchers, daemon
 payload, loaders, adapter configuration, licenses, documentation, and systemd
 unit.
@@ -712,7 +712,7 @@ Build the checked-in standalone gateway image before running the daemon:
 
 ```bash
 docker build \
-  -f Dockerfile.nosh-egress \
+  -f docker/Dockerfile.nosh-egress \
   -t nosh-guard-egress:0.1 \
   .
 ```
@@ -824,7 +824,7 @@ did not use `--enable-now`, run the learn-mode doctor, and inspect the
 intentionally failing enforce-mode report:
 
 ```bash
-sudo /usr/local/libexec/nosh-guard/nosh-guard-host-verify --deep
+sudo /opt/notty/libexec/nosh-guard/nosh-guard-host-verify --deep
 sudo systemctl daemon-reload
 sudo systemctl enable --now nosh-guardd.service
 sudo nosh-guard doctor --mode learn
@@ -867,7 +867,7 @@ purge/force options.
 To uninstall while preserving policy and evidence, run:
 
 ```bash
-sudo /usr/local/lib/notty/nosh-guard/current/install.sh uninstall
+sudo /opt/notty/lib/notty/nosh-guard/current/install.sh uninstall
 ```
 
 For a custom installation, replace `/usr/local` with its prefix and pass the
@@ -1363,7 +1363,7 @@ The `nosh net` command family is the short path for learning and applying one
 outbound allowlist per canonical workspace:
 
 ```bash
-./scripts/setup-nosh.sh \
+./scripts/install-nosh-launchers.sh \
   --policy-tooling-image sha256:<approved-64-hex-tooling-image-id> \
   --policy-review-ui-image sha256:<approved-64-hex-review-ui-image-id>
 ./scripts/profile-build-and-review.sh --cache-mode cold
@@ -1640,7 +1640,7 @@ world-writable and do not put an automatic `sudo` inside the launcher.
 
 The lifecycle examples intentionally omit `--name`. Nosh derives the runner
 name from the sanitized basename of the resolved `--workdir`, matching the
-ordinary `nosh-$(basename "$PWD")` project workflow when no workdir override is
+ordinary `$(basename "$PWD")` project workflow when no workdir override is
 used.
 
 Start a representative learning run. For an interactive `start` or `recreate`,
@@ -1937,6 +1937,125 @@ evidence or prove adapter, AppArmor, Tetragon, and network cleanup. Production
 enforcement therefore still needs an external liveness monitor or systemd
 watchdog integration with real `sd_notify` heartbeats and complete recovery
 tests.
+
+## Canonical project activity ledger
+
+Every new Guard run requires a host-owned activity ledger in
+`/var/lib/nosh-guard/audit`. This ledger is separate from the security-profile
+evidence described above. Guard creates a socket for exactly one run, mounts
+only that socket at `/run/nosh-audit.sock`, and fixes `NOSH_AUDIT_RUN_ID`,
+`NOSH_AUDIT_WORKSPACE_KEY`, and `NOSH_AUDIT_REQUIRED=true` in the runner. The
+runner receives no ledger path, signing key, management socket, or authority for
+another run. Guard verifies the exact live mount and environment throughout the
+run.
+
+Before Docker creates the container, the host collector scans the mounted Codex
+`sessions/` and `archived_sessions/` trees, obtains durable receipts for accepted
+records, saves its private cursor with a file and directory sync, and reports a
+strict readiness document. Guard supervises both the collector and the per-run
+socket. A collector, broker, mount, environment, or workspace-identity failure
+quarantines the workload. Graceful shutdown stops the workload first, performs a
+final collector scan and cursor save, records the terminal lifecycle event, and
+then removes the socket. A daemon restart cannot reconstruct the old capability,
+so any interrupted live run is marked with `guard.audit.discontinuity` and
+quarantined.
+
+The canonical stream includes project conversations and Collab messages after
+the configured redaction pass,
+and mutations, MCP tool requests and results, terminal input and output, Guard
+lifecycle events, and imported finalized network evidence. DNS and L3/L4 evidence
+come from Guard's sensors. HTTP request/response metadata and body hashes appear
+only when an authenticated HTTP capture source observed them; encrypted payloads
+that were not observed remain explicit missing layers. Import or capture failures
+produce `network.capture.incomplete` rather than a completeness claim.
+
+Each accepted event has a canonical JSON representation, a sequence number, and
+a SHA-256 link to the prior record. Before changing a ledger file, Guard
+atomically installs and directory-syncs an Ed25519-signed append intent. It then
+writes and data-syncs the event, appends and data-syncs the signed checkpoint,
+writes any signed segment seals, and atomically replaces the durable head. A
+restart accepts only exact prefixes of those signed bytes and completes the
+remaining suffix; a divergent partial write fails closed. The intent is removed
+and its directory synced only after the transaction is complete. Reads,
+verification, and exports recheck the complete chain, each checkpoint's exact
+segment byte offset, every available seal, and the exact head; export also binds
+the returned manifest counts and final hash to the immediately preceding full
+verification. Oversized event payloads use a
+versioned chunks-then-commit protocol. The commit names every signed chunk by
+sequence and record hash, and verification checks their order, metadata, byte
+count, SHA-256 digest, UTF-8 JSON encoding, and one-time group identity. A crash
+before the commit leaves the signed chunks visible and marks `payloadChunks` as
+incomplete; it is never reported as a complete logical event. There is no ledger
+deletion API. Pending state is bounded to 64 groups, 683 chunks, and 256 MiB of
+decoded data per run so an untrusted producer cannot make verification state grow
+without limit. `nosh audit view` and `follow`
+emit JSON Lines for Alloy, Vector, Fluent Bit, Filebeat, OpenTelemetry Collector,
+Loki/Grafana, Graylog, and similar collectors. `nosh audit export --full` creates
+a new private directory only after independently validating the returned bundle.
+See [repository configuration](nosh-repository-config.md#policy-and-audit-controls)
+for command examples.
+
+A process failure can occur after the append intent becomes durable but before
+the producer receives its receipt. Recovery commits that exact signed event, so
+a retry can appear as a separate attempt. Producers keep the same `traceId`
+across such retries; receipt-gated terminal and tool effects still run only after
+the producer receives a durable receipt.
+
+Each run admits at most 256 MiB of retained ledger files by default. Quota
+exhaustion returns HTTP 507; required producers fail closed instead of continuing
+without a receipt. The per-run capability socket accepts 1 MiB request bodies,
+caps ordinary JSON responses at 16 MiB and exports at 384 MiB, allows 32
+connections and 16 active requests. At most two expensive full-ledger queries
+run concurrently. Event pages stop at 8 MiB of serialized records by default
+while always returning one matching record so the cursor can advance. Its token
+buckets allow a burst of 512 ordinary requests at 256 per second and a
+burst of eight expensive queries at two per second. The cheap health route used
+by supervision does not repeatedly verify and materialize the whole ledger.
+
+Redaction is a bounded heuristic, not a data-loss-prevention guarantee. It
+masks recognized credential fields and common bearer-token forms, but secrets
+embedded in ordinary prose, terminal output, tool results, or encoded data can
+remain. Treat the ledger and every export as sensitive: restrict host and
+collector access, use encrypted transport and storage, and apply any required
+organization-specific filtering before sending events to a shared service.
+
+The live Codex JSONL and Collab compatibility files remain writable source data.
+The host collector detects truncation, replacement, deletion, and changes to the
+prefix it has already observed, recording `source.discontinuity`; it cannot prove
+what existed before the first scan or observe a record appended and removed
+entirely between scans. The durable, tamper-evident artifact is the redacted copy
+accepted into the host ledger.
+
+Collector admission is bounded to 3,640 transcript files and durable cursors,
+50,000 discovered tree entries, 512 MiB scanned per pass, and 8 MiB per complete
+JSON Lines record. Persisted working-directory and source-path strings are each
+limited to 4 KiB of JSON encoding, every cursor entry to 9 KiB, and the complete
+cursor document to 32 MiB. A complete oversized row is represented by an
+explicit discontinuity and later rows are still processed. For an oversized
+crash tail, the collector records the omission, advances a hashed discard cursor
+with bounded memory, and resumes discarding on later scans until it records the
+completed range and digest at the next newline. A tree, cursor, or scan limit
+exits the required collector after recording the gap, which causes Guard
+supervision to quarantine the workload. The cursor hash is computed from the
+same bytes parsed into accepted records rather than from a later reread of the
+writable source.
+
+Terminal output applies PTY flow control while each output record awaits its
+durable receipt. Graceful application shutdown allows up to 15 seconds to stop
+terminals and drain output plus exit receipts; Docker gets at least 20 seconds
+before forced termination so that drain has a margin.
+
+The container holds a capability for its own run and can submit records that are
+signed with the server-derived `runner-untrusted` trust class, or omit in-process
+events. It cannot claim host-reserved source or event namespaces, forge a
+host-authenticated producer class, rewrite accepted records, access the signing
+key or ledger filesystem, or select another run.
+Host root remains inside the Guard trust boundary and can delete or replace the
+ledger and signing material. Pin the displayed key ID and send verified exports
+to independent retention when protection against host compromise or deletion is
+required. Without an independently retained key ID and final head hash, a
+standalone bundle proves only that it is an internally consistent signed prefix;
+it cannot prove that a later signed suffix was never removed.
 
 ## Current standalone limitations
 

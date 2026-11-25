@@ -337,13 +337,29 @@ const validateProposal = (record, index) => {
         'apiVersion', 'kind', 'schemaVersion', 'id', 'scopeDigest', 'scopeClass',
         'proposalType', 'intent', 'baselineState', 'rationale', 'evidenceRefs',
         'targetFeasibility', 'privacy',
-    ], ['observationRefs']);
+    ], ['observationRefs', 'networkChoiceGroupId', 'networkChoiceMode', 'authorityGroupId', 'assurance']);
     validateRecordHeader(record, RECORD_KINDS.proposals, path);
     if (!['build', 'runtime'].includes(record.scopeClass)) {
         throw new Error(`${path}.scopeClass is not supported`);
     }
     assertString(record.proposalType, `${path}.proposalType`, { maximum: 128 });
     assertPlainObject(record.intent, `${path}.intent`);
+    if (Object.hasOwn(record, 'networkChoiceGroupId') !== Object.hasOwn(record, 'networkChoiceMode')) {
+        throw new Error(`${path} network addressing choice requires both group and mode`);
+    }
+    if (Object.hasOwn(record, 'networkChoiceGroupId')) {
+        assertStableId(record.networkChoiceGroupId, `${path}.networkChoiceGroupId`);
+        const peer = record.intent.peer;
+        assertString(peer?.value, `${path}.intent.peer.value`);
+        const exactIp = (['ipv4', 'ipv6'].includes(peer.kind) && !peer.value.includes('/'))
+            || (peer.kind === 'ipv4-cidr' && /^[^/]+\/32$/.test(peer.value))
+            || (peer.kind === 'ipv6-cidr' && /^[^/]+\/128$/.test(peer.value));
+        if (record.intent.domain !== 'network' || !['observed-ip', 'managed-dns'].includes(record.networkChoiceMode)
+            || (record.networkChoiceMode === 'managed-dns' && (peer.kind !== 'fqdn' || peer.value.includes('*')))
+            || (record.networkChoiceMode === 'observed-ip' && !exactIp)) {
+            throw new Error(`${path} network addressing choice does not match its peer`);
+        }
+    }
     if (!['new', 'broadened', 'unchanged', 'removed'].includes(record.baselineState)) {
         throw new Error(`${path}.baselineState is not supported`);
     }
@@ -638,7 +654,7 @@ export const fetchSemanticGraphUrl = async (input, {
     }
     const response = await fetchImpl(url.href, {
         method: 'GET',
-        credentials: 'omit',
+        credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
         referrerPolicy: 'no-referrer',
@@ -1311,6 +1327,15 @@ export const createDecisionSetPreview = ({
         || !isBoundedNonEmptyString(decision.rationale, 8192)
     ));
     const acknowledgementBlockers = [];
+    const networkModes = new Map();
+    graph.proposals.forEach(proposal => {
+        if (!proposal.networkChoiceGroupId || decisions?.[proposal.id]?.disposition !== 'accept') return;
+        const prior = networkModes.get(proposal.networkChoiceGroupId);
+        if (prior && prior !== proposal.networkChoiceMode) {
+            acknowledgementBlockers.push(`network-choice:${proposal.networkChoiceGroupId}:mixed-modes`);
+        }
+        networkModes.set(proposal.networkChoiceGroupId, proposal.networkChoiceMode);
+    });
     normalizedDecisions.forEach(decision => {
         decision.targetAcknowledgements.forEach(acknowledgement => {
             if (

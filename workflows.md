@@ -398,7 +398,7 @@ decision.
 
   ```sh
   cd /path/to/notty
-  ./scripts/setup-nosh.sh
+  ./scripts/install-nosh-launchers.sh
   ```
 
 - [ ] Confirm the user-facing `nosh` and development `nosh-guard` launchers
@@ -412,7 +412,7 @@ For a custom reviewed prefix, use the same prefix at setup, install, verify,
 and uninstall time:
 
 ```sh
-./scripts/setup-nosh.sh --guard-prefix /opt/notty
+./scripts/install-nosh-launchers.sh --guard-prefix /opt/notty
 ```
 
 ### Phase 2: build and install the Guard host bundle
@@ -465,7 +465,7 @@ root, and elevate only the validated installer:
   fi
 
   sudo "${guard_installers[0]}" install \
-    --prefix /usr/local \
+    --prefix /opt/notty \
     --enable-now \
     --deep-verify
 )
@@ -486,8 +486,8 @@ root, and elevate only the validated installer:
 ### Phase 3: verify host readiness
 
 ```sh
-sudo /usr/local/libexec/nosh-guard/nosh-guard-host-verify --deep
-./scripts/setup-nosh.sh --check
+sudo /opt/notty/libexec/nosh-guard/nosh-guard-host-verify --deep
+./scripts/install-nosh-launchers.sh --check
 bash scripts/nosh-guard-doctor.sh --mode learn
 sudo bash scripts/nosh-guard-doctor.sh --mode learn --deep
 ```

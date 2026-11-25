@@ -10,8 +10,12 @@ const hostScript = path.join(root, 'scripts/release-audit.sh');
 const containerScript = path.join(root, 'scripts', 'release-audit-container.sh');
 const ciHostScript = path.join(root, 'scripts', 'ci-release-audit.sh');
 const pretagChecker = path.join(root, 'scripts', 'check-pretag-audit-report.py');
-const auditDockerfile = path.join(root, 'Dockerfile.release-audit');
+const auditDockerfile = path.join(root, 'docker/Dockerfile.release-audit');
 const auditWorkflow = path.join(root, '.github', 'workflows', 'release-audit.yml');
+
+const hostScriptImplementation = path.join(root, 'scripts/release', path.basename(hostScript));
+const containerScriptImplementation = path.join(root, 'scripts/release', path.basename(containerScript));
+const ciHostScriptImplementation = path.join(root, 'scripts/release', path.basename(ciHostScript));
 
 function run(command, args, options = {}) {
   return childProcess.spawnSync(command, args, {
@@ -58,7 +62,8 @@ function waitForChildClose(child, timeoutMs = 10000) {
 }
 
 test('release audit shell entrypoints are executable and syntactically valid', () => {
-  for (const script of [hostScript, containerScript, ciHostScript]) {
+  for (const script of [hostScript, containerScript, ciHostScript,
+    hostScriptImplementation, containerScriptImplementation, ciHostScriptImplementation]) {
     assert.notEqual(fs.statSync(script).mode & 0o111, 0, `${script} must be executable`);
     const result = run('bash', ['-n', script]);
     assert.equal(result.status, 0, result.stderr);
@@ -66,14 +71,14 @@ test('release audit shell entrypoints are executable and syntactically valid', (
 });
 
 test('production advisory success is qualified as zero known vulnerabilities', () => {
-  const source = fs.readFileSync(containerScript, 'utf8');
+  const source = fs.readFileSync(containerScriptImplementation, 'utf8');
 
   assert.match(source, /npm audit reports zero known production vulnerabilities/);
   assert.doesNotMatch(source, /npm audit reports zero production vulnerabilities/);
 });
 
 test('release audit packages and compiles the optional URL evidence collector', () => {
-  const source = fs.readFileSync(containerScript, 'utf8');
+  const source = fs.readFileSync(containerScriptImplementation, 'utf8');
 
   for (const required of [
     'bpf/nosh_url/Makefile',
@@ -99,7 +104,7 @@ test('release audit packages and compiles the optional URL evidence collector', 
 
 test('CI uses host Git checkout and runs package work only in the Docker audit', () => {
   const workflow = fs.readFileSync(auditWorkflow, 'utf8');
-  const ciSource = fs.readFileSync(ciHostScript, 'utf8');
+  const ciSource = fs.readFileSync(ciHostScriptImplementation, 'utf8');
 
   assert.doesNotMatch(workflow, /^\s*uses:/m);
   assert.match(workflow, /git fetch --force --prune --tags origin "\$CHECKOUT_REF"/);
@@ -283,7 +288,7 @@ test('host help states the no-host-npm boundary and invalid options return 2', (
 });
 
 test('host wrapper has no direct package-manager invocation', () => {
-  const source = fs.readFileSync(hostScript, 'utf8');
+  const source = fs.readFileSync(hostScriptImplementation, 'utf8');
 
   assert.doesNotMatch(source, /^\s*(?:command\s+)?(?:npm|npx|node)\b/m);
   assert.doesNotMatch(source, /\$\(\s*(?:npm|npx|node)\b/);
@@ -328,6 +333,8 @@ test('missing Docker never falls back to a host npm executable', (t) => {
 
   const report = fs.readFileSync(reportPath, 'utf8');
   assert.match(report, /Outcome: \*\*INCOMPLETE\*\*/);
+  assert.match(report, /Audit dependency validator SHA-256: ` [a-f0-9]{64} `/);
+  assert.match(report, /Audit container implementation SHA-256: ` [a-f0-9]{64} `/);
   assert.match(report, /Docker daemon is unavailable; refusing to fall back to host npm/);
   assert.match(report, /- \[x\] `PASS` - Required host tools/);
   assert.match(report, /- \[ \] `FAIL` - Docker daemon availability/);
@@ -531,11 +538,13 @@ test('release tag must match the captured RELEASE candidate', (t) => {
   assert.ok(releaseCandidateMatch, 'RELEASE.md must declare one release candidate');
   const expectedReleaseVersion = releaseCandidateMatch[1];
   fs.mkdirSync(path.join(fixture, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(fixture, 'docker'), { recursive: true });
+  fs.cpSync(path.join(root, 'scripts/release'), path.join(fixture, 'scripts/release'), { recursive: true });
   fs.mkdirSync(fakeBin);
   for (const [source, destination] of [
     [hostScript, path.join(fixture, 'scripts/release-audit.sh')],
     [containerScript, path.join(fixture, 'scripts', 'release-audit-container.sh')],
-    [auditDockerfile, path.join(fixture, 'Dockerfile.release-audit')],
+    [auditDockerfile, path.join(fixture, 'docker/Dockerfile.release-audit')],
     [path.join(root, 'RELEASE.md'), path.join(fixture, 'RELEASE.md')],
     [path.join(root, 'package.json'), path.join(fixture, 'package.json')],
     [path.join(root, 'package-lock.json'), path.join(fixture, 'package-lock.json')],
@@ -616,13 +625,16 @@ test('container helper refuses to execute outside the audit container', () => {
 
 test('audit image and Docker phases keep the intended isolation controls', () => {
   const dockerfile = fs.readFileSync(auditDockerfile, 'utf8');
-  const hostSource = fs.readFileSync(hostScript, 'utf8');
+  const hostSource = fs.readFileSync(hostScriptImplementation, 'utf8');
 
   assert.match(
     dockerfile,
     /node:24\.18\.0-bookworm-slim@sha256:[a-f0-9]{64}/,
   );
   assert.match(dockerfile, /^USER node$/m);
+  assert.match(dockerfile, /COPY scripts\/release\/dependency-validators\.mjs/);
+  assert.match(hostSource, /release audit dependency validator changed during the audit/);
+  assert.match(hostSource, /Docker build-context inputs do not match the captured audit implementation/);
   assert.match(hostSource, /--read-only/);
   assert.match(hostSource, /--cap-drop ALL/);
   assert.match(hostSource, /--security-opt=no-new-privileges=true/);
@@ -640,7 +652,7 @@ test('audit image and Docker phases keep the intended isolation controls', () =>
   assert.match(hostSource, /import tarfile/);
   assert.doesNotMatch(hostSource, /dst=\/source/);
   assert.doesNotMatch(hostSource, /docker\.sock|--privileged|--network host/);
-  const containerSource = fs.readFileSync(containerScript, 'utf8');
+  const containerSource = fs.readFileSync(containerScriptImplementation, 'utf8');
   assert.match(containerSource, /WORK_ROOT="\$DEPS_ROOT"/);
   assert.doesNotMatch(containerSource, /ln -s "\$DEPS_ROOT\/node_modules"/);
   assert.match(containerSource, /Offline executable test scratch/);
@@ -652,8 +664,8 @@ test('generated reports are excluded from Git, Docker, package, and inventory in
   const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
   const dockerignore = fs.readFileSync(path.join(root, '.dockerignore'), 'utf8');
   const npmignore = fs.readFileSync(path.join(root, '.npmignore'), 'utf8');
-  const hostSource = fs.readFileSync(hostScript, 'utf8');
-  const containerSource = fs.readFileSync(containerScript, 'utf8');
+  const hostSource = fs.readFileSync(hostScriptImplementation, 'utf8');
+  const containerSource = fs.readFileSync(containerScriptImplementation, 'utf8');
 
   assert.match(gitignore, /^\/\.release-audit\/$/m);
   assert.match(dockerignore, /^\.release-audit$/m);

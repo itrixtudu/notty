@@ -13,7 +13,7 @@
         "policy"
       ],
       "health": {
-        "command": "/usr/local/libexec/nosh-build/nosh-build-loader",
+        "command": "/opt/notty/libexec/nosh-build/nosh-build-loader",
         "args": [
           "health",
           "--cgroup",
@@ -25,7 +25,7 @@
         ]
       },
       "attach": {
-        "command": "/usr/local/libexec/nosh-build/nosh-build-loader",
+        "command": "/opt/notty/libexec/nosh-build/nosh-build-loader",
         "args": [
           "run",
           "--cgroup",
@@ -95,7 +95,7 @@
         "deep"
       ],
       "health": {
-        "command": "/usr/local/libexec/nosh-guard/nosh-l4-loader",
+        "command": "/opt/notty/libexec/nosh-guard/nosh-l4-loader",
         "args": [
           "health",
           "--cgroup",
@@ -107,7 +107,7 @@
         ]
       },
       "attach": {
-        "command": "/usr/local/libexec/nosh-guard/nosh-l4-loader",
+        "command": "/opt/notty/libexec/nosh-guard/nosh-l4-loader",
         "args": [
           "run",
           "--cgroup",
@@ -165,7 +165,7 @@
         "policy"
       ],
       "health": {
-        "command": "/usr/local/libexec/nosh-build/nosh-url-loader",
+        "command": "/opt/notty/libexec/nosh-build/nosh-url-loader",
         "args": [
           "health",
           "--cgroup",
@@ -175,7 +175,7 @@
         ]
       },
       "attach": {
-        "command": "/usr/local/libexec/nosh-build/nosh-url-loader",
+        "command": "/opt/notty/libexec/nosh-build/nosh-url-loader",
         "args": [
           "run",
           "--cgroup",

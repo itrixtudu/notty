@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const crypto = require('node:crypto');
 
 const appRoot = path.resolve(__dirname, '..');
 const buildPath = path.join(appRoot, 'scripts/build-nosh.sh');
@@ -17,6 +18,19 @@ function createFixture(t) {
   const home = path.join(root, 'home');
   fs.mkdirSync(bin, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
+  const cache = path.join(home, '.cache/nosh/tools');
+  fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
+  const platform = `linux/${os.arch() === 'arm64' ? 'arm64' : 'amd64'}`;
+  for (const tool of ['codex', 'antigravity', 'ollama']) {
+    const id = crypto.randomBytes(16).toString('hex');
+    const directory = path.join(cache, id);
+    fs.mkdirSync(path.join(directory, 'files'), { recursive: true });
+    const data = 'fixture-1';
+    fs.writeFileSync(path.join(directory, 'files/version.txt'), data, { mode: 0o600 });
+    fs.writeFileSync(path.join(directory, 'receipt.json'), JSON.stringify({ format: 1, tool, platform,
+      version: data, files: { 'version.txt': { sha256: crypto.createHash('sha256').update(data).digest('hex'), size: data.length, mode: 0o600 } } }));
+    fs.writeFileSync(path.join(cache, `${tool}-${platform.replace('/', '-')}.json`), JSON.stringify({ id }));
+  }
   return { root, bin, home };
 }
 
@@ -36,6 +50,10 @@ function runBuild(fixture, args, env = {}) {
       ...env,
     },
   });
+}
+
+function withoutToolCache(text) {
+  return text.replace(/^--build-context=nosh-tool-cache=.*\n/gm, '').replace(/\n--\n$/, '\n');
 }
 
 function output(result) {
@@ -75,7 +93,7 @@ test('ordinary build-nosh behavior still invokes docker build with existing argu
     /Building example\/nosh:test target=cdev with USERNAME=fixture-user USER_UID=1234 USER_GID=5678/,
   );
   assert.equal(
-    fs.readFileSync(argumentLog, 'utf8'),
+    withoutToolCache(fs.readFileSync(argumentLog, 'utf8')),
     [
       'build',
       '--build-arg',
@@ -87,15 +105,16 @@ test('ordinary build-nosh behavior still invokes docker build with existing argu
       '--target',
       'cdev',
       '-f',
-      'Dockerfile.nosh',
+      path.join(appRoot, 'docker/Dockerfile.nosh'),
       '-t',
       'example/nosh:test',
       '--no-cache',
-      '.',
+      appRoot,
       '',
     ].join('\n'),
   );
   assert.equal(fs.readFileSync(buildkitLog, 'utf8'), '1\n');
+  assert.match(fs.readFileSync(argumentLog, 'utf8'), /--build-context=nosh-tool-cache=/);
 });
 
 test('build-nosh profile supplies the Notty build inputs to nosh-guard', (t) => {
@@ -117,12 +136,12 @@ test('build-nosh profile supplies the Notty build inputs to nosh-guard', (t) => 
 
   assert.equal(result.status, 0, output(result));
   assert.deepEqual(
-    fs.readFileSync(argumentLog, 'utf8').trim().split('\n'),
+    withoutToolCache(fs.readFileSync(argumentLog, 'utf8')).trim().split('\n'),
     [
       'build',
       'profile',
       '--file',
-      path.join(appRoot, 'Dockerfile.nosh'),
+      path.join(appRoot, 'docker/Dockerfile.nosh'),
       '--tag',
       'example/nosh:test',
       '--target',
@@ -160,13 +179,13 @@ test('build-nosh net learn uses the independent build-network workflow', (t) => 
 
   assert.equal(result.status, 0, output(result));
   assert.deepEqual(
-    fs.readFileSync(argumentLog, 'utf8').trim().split('\n'),
+    withoutToolCache(fs.readFileSync(argumentLog, 'utf8')).trim().split('\n'),
     [
       'build',
       'net',
       'learn',
       '--file',
-      path.join(appRoot, 'Dockerfile.nosh'),
+      path.join(appRoot, 'docker/Dockerfile.nosh'),
       '--tag',
       'example/nosh:test',
       '--target',
@@ -278,7 +297,7 @@ test('build-nosh preserves a nonzero learn status after review success or failur
   }
 });
 
-test('build-nosh derives tooling and UI image IDs for the automatic review handoff', (t) => {
+test('build-nosh derives tooling without acquiring a UI image for review', (t) => {
   const fixture = createFixture(t);
   const profileDir = path.join(fixture.root, 'profile-auto-images');
   const reviewLog = path.join(fixture.root, 'review-env.log');
@@ -297,7 +316,7 @@ test('build-nosh derives tooling and UI image IDs for the automatic review hando
   fs.writeFileSync(reviewPath, [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
-    'printf "tooling=%s\\nui=%s\\n" "$NOSH_POLICY_TOOLING_IMAGE" "$NOSH_POLICY_REVIEW_UI_IMAGE" >"$TEST_REVIEW_LOG"',
+    'printf "tooling=%s\\nui=%s\\n" "$NOSH_POLICY_TOOLING_IMAGE" "${NOSH_POLICY_REVIEW_UI_IMAGE:-}" >"$TEST_REVIEW_LOG"',
   ].join('\n'), { mode: 0o755 });
   fs.writeFileSync(path.join(fixture.bin, 'docker'), [
     '#!/usr/bin/env bash',
@@ -316,8 +335,8 @@ test('build-nosh derives tooling and UI image IDs for the automatic review hando
   });
   assert.equal(result.status, 0, output(result));
   assert.ok(fs.existsSync(reviewLog), output(result));
-  assert.equal(fs.readFileSync(reviewLog, 'utf8'), `tooling=${tooling}\nui=${ui}\n`);
-  assert.match(fs.readFileSync(dockerLog, 'utf8'), /image/);
+  assert.equal(fs.readFileSync(reviewLog, 'utf8'), `tooling=${tooling}\nui=\n`);
+  assert.equal(fs.existsSync(dockerLog), false);
 });
 
 test('build-nosh suppresses automatic review for machine modes only before --', (t) => {

@@ -22,6 +22,7 @@ function createFixture(t) {
       {
         id: 'reviewer-row',
         identity: 'reviewer',
+        principalId: 'fixture-reviewer',
         role: 'reviewer',
         runtime: 'agy',
         model: 'gemini-3.6-flash-medium',
@@ -30,6 +31,7 @@ function createFixture(t) {
       {
         id: 'observer-row',
         identity: 'observer',
+        principalId: 'fixture-observer',
         role: 'observer',
         runtime: 'ollama',
         model: 'qwen3:4b',
@@ -46,6 +48,11 @@ function createFixture(t) {
     forEachMessage: (visit) => messages.forEach(visit),
     eventHub: { emit: (type, data) => events.push({ type, data }) },
   });
+  const stamp = store.stamp;
+  store.stamp = (record, options = {}) => stamp(record, {
+    principal: { id: `fixture-${record.agent_id}`, label: record.agent_id, role: 'agent', sessionId: session?.id },
+    ...options,
+  });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return {
     events,
@@ -53,7 +60,7 @@ function createFixture(t) {
     messages,
     store,
     setSession(value) {
-      session = value;
+      session = value ? { ...value, agents: value.agents.map(agent => ({ ...agent, principalId: `fixture-${agent.identity}` })) } : value;
     },
   };
 }
@@ -65,6 +72,7 @@ test('channel records are stamped only from the active roster with legacy runtim
       {
         id: 'agent-row',
         identity: 'observer',
+        principalId: 'observer-principal',
         prompt: 'observer',
         runtime: 'ollama',
         model: 'qwen3:4b',
@@ -76,9 +84,10 @@ test('channel records are stamped only from the active roster with legacy runtim
     id: 'message-one',
     kind: 'message',
     agent_id: 'observer',
-  }, { session });
+  }, { session, principal: { id: 'observer-principal', label: 'observer', role: 'agent', sessionId: session.id } });
 
-  assert.equal(attributed.schema_version, 2);
+  assert.equal(attributed.schema_version, 3);
+  assert.equal(attributed.principal_id, 'observer-principal');
   assert.equal(attributed.session_id, 'session-one');
   assert.equal(attributed.session_agent_id, 'agent-row');
   assert.equal(attributed.author_type, 'agent');
@@ -98,7 +107,7 @@ test('channel records are stamped only from the active roster with legacy runtim
   assert.equal(human.session_id, null);
   assert.equal(human.author_snapshot, null);
 
-  const unknown = stampChannelRecord({ agent_id: 'legacy-agent' }, { session });
+  const unknown = stampChannelRecord({ agent_id: 'observer' }, { session });
   assert.equal(unknown.author_type, 'unknown');
   assert.equal(unknown.session_id, null);
 });
@@ -305,4 +314,17 @@ test('feedback rejects invalid ratings, missing records, and unattributed messag
     operator: 'alice',
     rating: 'helpful',
   }), /attributed agent messages/);
+});
+
+test('a reused label with a different credential does not inherit roster attribution', () => {
+  const session = { id: 'session', agents: [{ id: 'reviewer', identity: 'reviewer', principalId: 'owned-principal' }] };
+  for (const principal of [
+    { id: 'replacement', label: 'reviewer', role: 'agent', sessionId: 'session' },
+    { id: 'owned-principal', label: 'reviewer', role: 'agent', sessionId: null },
+  ]) {
+    const record = stampChannelRecord({ agent_id: 'reviewer', kind: 'message' }, { session, principal });
+    assert.equal(record.author_type, 'unknown');
+    assert.equal(record.author_snapshot, null);
+    assert.equal(record.principal_id, principal.id);
+  }
 });

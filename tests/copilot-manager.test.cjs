@@ -440,6 +440,8 @@ test('copilots are isolated one-per-source bindings with runtime-specific launch
     && /source terminal source-two/.test(args.at(-1))
   ));
   assert.ok(codexLaunch.includes('gpt-5.3-codex-spark'));
+  assert.match(codexLaunch.at(-1), /ask the user to retrieve or provide it/);
+  assert.match(ollamaLaunch.at(-1), /ask the user to retrieve or provide it/);
   assert.ok(codexLaunch.includes('read-only'));
   assert.ok(codexLaunch.includes('never'));
   assert.ok(codexLaunch.includes('--no-alt-screen'));
@@ -597,6 +599,54 @@ test('control modes enforce insert, approval, autonomous confirmation, and sourc
   assert.equal(alternate.proposal.status, 'pending');
   assert.equal(alternate.proposal.reason, 'alternate-screen-active');
   assert.throws(() => manager.submitCommand(insertedBinding.id, { command: 'echo one\necho two' }));
+});
+
+test('copilot publishes terminal actions only after the audited writer receipt', async (t) => {
+  const { createCopilotManager } = await import('../lib/copilotManager.js');
+  const { PurposeScopedAccessRegistry } = await import('../lib/copilotAccessRegistry.js');
+  const harness = createHarness(PurposeScopedAccessRegistry);
+  let releaseWrite;
+  const phases = [];
+  harness.options.writeToTerminalAudited = (ref, data, context = {}) => {
+    phases.push('audit-request');
+    return new Promise((resolve) => {
+      releaseWrite = () => {
+        phases.push('pty-write');
+        harness.writes.push({ ref, data, context });
+        resolve(data.length);
+      };
+    });
+  };
+  const manager = createCopilotManager(harness.options);
+  t.after(() => manager.dispose());
+
+  const copilot = manager.create({
+    sourceTerminalUuid: 'source-one',
+    runtime: 'codex',
+    controlMode: 'autonomous',
+    autonomousConfirmed: true
+  });
+  const events = [];
+  const unsubscribe = manager.subscribe((event) => {
+    if (event.type === 'copilot.proposal') {
+      phases.push('proposal-event');
+      events.push(event);
+    }
+  });
+  t.after(unsubscribe);
+
+  const pending = manager.submitCommand(copilot.id, { command: 'kubectl get pods' });
+  assert.equal(typeof pending?.then, 'function');
+  assert.deepEqual(phases, ['audit-request']);
+  assert.equal(harness.writes.length, 0);
+  assert.equal(manager.get(copilot.id).proposals.length, 0);
+  assert.equal(events.length, 0);
+
+  releaseWrite();
+  const result = await pending;
+  assert.equal(result.proposal.status, 'executed');
+  assert.deepEqual(phases, ['audit-request', 'pty-write', 'proposal-event']);
+  assert.equal(manager.get(copilot.id).proposals.length, 1);
 });
 
 test('lease expiry is inclusive, renewal reconfirms autonomous access, and asks redact secrets', async (t) => {
@@ -1439,4 +1489,43 @@ test('remote copilots report an unavailable analyzer when local qwen is unreacha
   assert.match(copilot.analyzer.reason, /connection refused/);
   assert.equal(copilot.leases.analyzer, undefined);
   assert.equal(harness.tmuxSessions.size, 1);
+});
+
+test('isolated copilots use private scoped bridge files and revoke them on stop', async t => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-credential-'));
+  const previous = process.env.NOTTY_CLIENT_RUNTIME_DIR;
+  const previousIsolated = process.env.NOTTY_ISOLATED_SERVICE;
+  process.env.NOTTY_CLIENT_RUNTIME_DIR = root;
+  process.env.NOTTY_ISOLATED_SERVICE = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.NOTTY_CLIENT_RUNTIME_DIR;
+    else process.env.NOTTY_CLIENT_RUNTIME_DIR = previous;
+    if (previousIsolated === undefined) delete process.env.NOTTY_ISOLATED_SERVICE;
+    else process.env.NOTTY_ISOLATED_SERVICE = previousIsolated;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const { PurposeScopedAccessRegistry } = await import('../lib/copilotAccessRegistry.js');
+  const { createCopilotManager } = await import('../lib/copilotManager.js');
+  const harness = createHarness(PurposeScopedAccessRegistry);
+  const manager = createCopilotManager({ ...harness.options, capabilityFactory: undefined,
+    brokerSocketPath: '/run/notty-collab/copilot.sock' });
+  t.after(() => manager.dispose());
+  const created = manager.create({ sourceTerminalUuid: 'source-one', runtime: 'codex' });
+  const files = fs.readdirSync(path.join(root, 'copilot'));
+  assert.equal(files.length, 2, 'visible and analyzer have distinct credentials');
+  const calls = JSON.stringify(harness.tmuxCalls);
+  for (const filename of files) {
+    const credential = JSON.parse(fs.readFileSync(path.join(root, 'copilot', filename)));
+    assert.equal(require('../lib/collab/credentials.cjs').readCredentialFile(path.join(root, 'copilot', filename)).token, credential.token);
+    assert.equal(calls.includes(credential.token), false);
+    assert.equal(fs.statSync(path.join(root, 'copilot', filename)).mode & 0o777, 0o600);
+  }
+  assert.match(calls, /mcp-credential-bridge/);
+  assert.match(calls, /mcp_servers.notty_copilot=\{/);
+  assert.doesNotMatch(calls, /NOTTY_COPILOT_ACCESS_TOKEN=/);
+  assert.throws(() => manager.create({ sourceTerminalUuid: 'source-two', runtime: 'agy' }), /authenticated stdio/);
+  manager.stop(created.id);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'copilot')), []);
 });

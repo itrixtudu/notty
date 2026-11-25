@@ -7,7 +7,7 @@ const test = require('node:test');
 
 const appRoot = path.resolve(__dirname, '..');
 const dockerfile = fs.readFileSync(
-  path.join(appRoot, 'Dockerfile.nosh'),
+  path.join(appRoot, 'docker/Dockerfile.nosh'),
   'utf8',
 );
 
@@ -44,7 +44,7 @@ function stageAncestors(stages, target) {
   return ancestors;
 }
 
-test('Ollama is pinned in an isolated artifact stage and copied narrowly', () => {
+test('Cached Ollama is installed in an isolated artifact stage and copied narrowly', () => {
   const { stages } = parseStages(dockerfile);
   const globalArguments = dockerfile.slice(0, dockerfile.indexOf('\nFROM '));
   const dist = stages.get('ollama-dist');
@@ -55,25 +55,14 @@ test('Ollama is pinned in an isolated artifact stage and copied narrowly', () =>
   assert.equal(dist.base, '${node_image}');
   assert.equal(ollama.base, 'agent');
 
-  assert.match(globalArguments, /^ARG OLLAMA_VERSION=0\.31\.2$/m);
-  assert.match(
-    globalArguments,
-    /^ARG OLLAMA_SHA256_AMD64=2c88f0f31a959bac5a3cad4cc5296ec568551d4aa79f548f554adb2b575b3133$/m,
-  );
-  assert.match(
-    globalArguments,
-    /^ARG OLLAMA_SHA256_ARM64=07a0adfcf3ed48ff110e2a3bcec897ca4d3f77d6f817d6ff63e83debfd102a31$/m,
-  );
-
-  assert.match(dist.body, /^\s+zstd \\$/m);
-  assert.match(
-    dist.body,
-    /releases\/download\/v\$\{OLLAMA_VERSION\}\/ollama-linux-\$\{arch\}\.tar\.zst/,
-  );
-  assert.match(dist.body, /sha256sum --check --strict/);
-  assert.match(dist.body, /tar --use-compress-program=unzstd/);
-  assert.match(dist.body, /ollama --version/);
-  assert.doesNotMatch(dist.body, /^COPY\s/m);
+  assert.doesNotMatch(globalArguments, /OLLAMA_(?:VERSION|SHA256)/);
+  const feature = fs.readFileSync(path.join(appRoot, 'docker/Dockerfile.nosh-ollama'), 'utf8');
+  for (const source of [dist.body, feature]) {
+    assert.match(source, /# nosh-cached-tool: ollama/);
+    assert.match(source, /COPY --from=nosh-tool-cache ollama\/bin\/ollama/);
+    assert.match(source, /COPY --from=nosh-tool-cache ollama\/lib\/ollama/);
+    assert.doesNotMatch(source, /curl|install\.sh|ollama serve/);
+  }
 
   const copiedPaths = [...ollama.body.matchAll(
     /^COPY --from=ollama-dist\s+(\S+)\s+(\S+)$/gm,
@@ -88,10 +77,6 @@ test('Ollama is pinned in an isolated artifact stage and copied narrowly', () =>
     'the public image must not copy the complete artifact filesystem',
   );
   assert.match(ollama.body, /io\.notty\.feature\.ollama="true"/);
-  assert.match(
-    ollama.body,
-    /io\.notty\.feature\.ollama\.version="\$\{OLLAMA_VERSION\}"/,
-  );
 
   const rootUser = ollama.body.indexOf('USER root');
   const firstCopy = ollama.body.indexOf('COPY --from=ollama-dist');
@@ -105,10 +90,10 @@ test('Ollama is pinned in an isolated artifact stage and copied narrowly', () =>
 test('all existing public image targets remain Ollama-free', () => {
   const { headers, stages } = parseStages(dockerfile);
   const expectedParents = new Map([
-    ['base', '${node_image}'],
-    ['local', 'base'],
-    ['agent', 'base'],
-    ['ansi-dos', 'base'],
+    ['base', 'runtime-system'],
+    ['local', 'feature-antigravity'],
+    ['agent', 'local'],
+    ['ansi-dos', 'local'],
     ['hardware', 'ansi-dos'],
     ['cdev', 'ansi-dos'],
     ['full', 'cdev'],
@@ -124,7 +109,7 @@ test('all existing public image targets remain Ollama-free', () => {
     );
   }
 
-  const base = stages.get('base').body;
+  const base = stages.get('runtime-system').body;
   assert.match(base, /io\.notty\.feature\.ollama="false"/);
   assert.doesNotMatch(
     base,

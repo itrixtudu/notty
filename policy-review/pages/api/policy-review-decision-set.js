@@ -1,3 +1,4 @@
+import { withReviewContext, setupReviewContext, reviewEnvironment } from '../../modules/setup/reviewContext.js';
 import { readPolicyReviewRuntimeAttestation } from './policy-review-attestation.js';
 import { readSession, readSessionGraph, saveReviewFile } from '../../modules/policy-review/sessionStorage.js';
 import { validateSavedDecisionSet } from '../../modules/policy-review/savedReview.js';
@@ -54,7 +55,7 @@ const trustedDecisionSet = document => (
     && Array.isArray(document.decisions)
 );
 
-export default async function policyReviewDecisionSet(request, response) {
+async function policyReviewDecisionSet(request, response) {
     responseHeaders(response);
     if (request.method !== 'POST') {
         response.setHeader('Allow', 'POST');
@@ -95,3 +96,11 @@ export default async function policyReviewDecisionSet(request, response) {
         sendJson(response, 503, { error: error.message || 'could not save DecisionSet' });
     }
 };
+
+export default async function managedReview(request, response) {
+    try { return await withReviewContext(request, () => policyReviewDecisionSet(request, response)); }
+    catch (error) {
+        responseHeaders(response);
+        return sendJson(response, 403, { error: error.code ? 'Review session unavailable' : error.message });
+    }
+}

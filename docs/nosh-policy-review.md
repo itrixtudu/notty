@@ -263,54 +263,39 @@ editable: operator decisions and notes may change, but its `candidateHash` and
 `evidenceManifestHash` must continue to identify the exact captured inputs.
 Portable review material never replaces the private evidence as authority.
 
-Create offline SPDX inventories with the reviewed local policy tooling image. Existing
-SPDX/CycloneDX JSON can be used instead. For an authoritative build/runtime
-review, select exact independently reviewed tooling and UI image IDs, then let
-the combined wrapper validate, compose, health-check, and open the review:
+Create offline SPDX inventories with the reviewed local policy tooling image.
+Existing SPDX/CycloneDX JSON can be used instead. Provide the exact tooling
+image and the local setup UI image before opening review:
 
 ```bash
 nosh review sbom --context . --image local/image:tag --output sbom-001
-
-./scripts/setup-nosh.sh \
-  --policy-tooling-image sha256:<approved-64-hex-tooling-image-id> \
-  --policy-review-ui-image sha256:<approved-64-hex-review-ui-image-id>
+./scripts/install-nosh-launchers.sh \
+  --policy-tooling-image sha256:<approved-64-hex-tooling-image-id>
+export NOSH_SETUP_UI_IMAGE=sha256:<approved-64-hex-setup-ui-image-id>
 ./scripts/profile-build-and-review.sh --cache-mode cold \
   --sbom-source "$PWD/sbom-001/source.spdx.json" \
   --sbom-image "$PWD/sbom-001/image.spdx.json"
 ```
 
-The wrapper rejects mutable tags and ABI mismatch, never pulls either image,
-runs bundle projection with networking disabled, starts the reviewed UI and
-graph server on a dedicated internal Docker bridge, inspects both current
-container addresses, configures exact-origin CORS, waits for the image health
-check, and opens that exact UI. Bridges may use any RFC1918 IPv4 range
-(`10/8`, `172.16/12`, or `192.168/16`); the exact network, container, and image
-identities are still required. Configure a reserved pool through
-`nosh init --step network` before opening review. The launcher allocates an
-explicit `/29` only within that pool, checks all host IPv4 routing tables,
-interface prefixes, Docker network subnets and configured exclusions, and
-rechecks the allocation after creation and on reuse. Missing configuration,
-remote Docker endpoints, container-side route inspection and pool exhaustion
-stop startup; there is no fallback to Docker's automatic pools. Account for
-disconnected LANs and VPNs when reserving the pool and listing exclusions.
+The tooling image remains pinned by exact identity and ABI. Bundle projection
+uses `--pull never` and `--network none`; missing dependencies are reported,
+never acquired. The wrapper starts the [setup service](nosh-setup.md) before
+profiling can modify its checkout and freezes the registration helper alongside
+its other host controls. After bundle verification, it registers the exact
+frozen graph and opens `/policy-review?session=ID` at the setup origin.
 
-Failed startup cleans up its own containers and its verified empty network.
-For a completed review, the launcher prints this command with the exact session:
+The browser endpoint binds only to `127.0.0.1`. The UI container has no TCP
+networking and serves a private Unix socket through the host helper. Graphs
+and review APIs use the same authenticated origin and per-review storage
+contexts. Review address pools, bridge IPs, cross-origin graph URLs, and
+separate review-server containers are no longer part of setup.
 
-```bash
-python3 -I -S /absolute/path/to/review-session/stop-review.py \
-  --session /absolute/path/to/review-session
-```
-
-The helper is frozen outside the workload before profiling. It verifies the
-saved Docker object identities before stopping the two services
-and removing their empty bridge. The frozen bundle and decisions remain, and
-review can be reopened. It refuses unrelated attachments and objects; it does
-not prune other Docker networks or remove old orphan objects without a saved
-ownership receipt. The launcher
-does not trust candidate code or an arbitrary pre-existing server. Supplying no
-SBOM leaves blocking coverage; `--allow-missing-sbom` is an explicit
-review-only downgrade and does not permit activation.
+Use `nosh setup stop --workdir /path/to/project` to stop the service. Frozen
+bundles, saved decisions, and session registrations persist. Reopening the
+workspace resumes those reviews. The launcher never trusts an arbitrary
+pre-existing server. Supplying no SBOM leaves blocking coverage;
+`--allow-missing-sbom` is an explicit review-only downgrade and does not permit
+activation.
 
 `--runtime-candidate` points to a verified, private exported candidate laid out
 as `<export-root>/<workspace-key>/<revision>/`. Its manifest, profile, policy,
@@ -326,40 +311,28 @@ bind the verified policy leaf actually approved from that review with
 without `--base-policy`, `basePolicyDigest` is explicitly the null-policy
 digest and no deployed-policy lineage is claimed.
 
-The following development flow is for UI development and diagnostics only; it
-is not the authoritative reviewer used by `profile-build-and-review.sh`. From
-the repository root on the host, recreate the development container with the
-reviewer's port published only on loopback:
-
-```console
-./scripts/nosh.sh recreate --no-start-app --publish 127.0.0.1:3001
-```
-
-Then start the standalone application from `policy-review/` inside the attached
-Nosh shell:
+UI development and validation run inside a container using the already
+available dependencies:
 
 ```console
 cd policy-review
-npm run dev
+npm run test:run
+npm run build
 ```
 
-Stop and restart any existing development server first because its lifecycle
-mode is fixed when the server process starts.
+Use the setup launcher for operational review. A standalone development server
+has no host helper authentication or action API and is not a replacement for
+that launch path. The setup launcher checks the immutable image identity and
+serves its browser resources only through its authenticated local connection.
 
-Open `http://localhost:3001/policy-review` only for development diagnostics.
-Authoritative review uses the exact, health-checked UI image started by the
-wrapper at the detected Docker bridge address (for example
-`http://172.17.0.2:3000/policy-review`). It loads the unguessable, no-store
-tokenized graph URL printed by `review serve` (or a materialized graph
-JSON file). A launcher may safely deep-link the frozen graph as
-`/policy-review?graph=<percent-encoded-graph-url>`. Auto-load accepts a
-tokenized loopback diagnostics URL or the exact private Docker bridge graph
-origin attested by the managed launcher; another private or public origin is
-rejected. It removes the token from browser history before fetching. Install dependencies and run other
-package-manager commands only inside the development container.
+Each review URL selects a server-owned session ID. The graph loader requires
+an exact attested setup origin for `/api/setup/reviews/ID/graph`; bridge, LAN,
+and public origins are rejected. Single-use setup tokens are removed from
+browser history after the session exchange. Local JSON imports and tokenized
+loopback diagnostic graph URLs remain useful for inspection, but do not select
+an authoritative host review session themselves.
 
-The URL remains valid only while that foreground server is running. The
-reviewer records `accept`, `reject`, or `needs-review` for every proposal,
+The reviewer records `accept`, `reject`, or `needs-review` for every proposal,
 supplies rationale, and acknowledges restrictive or conditional target
 mappings. File and managed local URL imports are SHA-256 verified before review,
 and the exact materialized graph is verified again at export. Export is a
@@ -399,23 +372,11 @@ render-only themselves, but unlike the browser sketch they bind the complete
 DecisionSet and PolicyIR and include gateway, DNS-table, apply, and verify
 contracts.
 
-The managed launcher uses the exact reviewed UI image, an exact CORS origin, and
-the local Docker bridge address. Digest verification uses Web Crypto when the
-browser exposes it and the tested in-bundle SHA-256 implementation otherwise.
-The generated link is intended only for the host that owns that Docker bridge;
-arbitrary container or LAN origins are rejected. For HMR or diagnostics only, an intentionally accessed
-development page can allow one additional exact host before Next.js starts
-inside the container:
-
-```console
-NOTTY_ALLOWED_DEV_ORIGINS=172.17.0.3 npm run dev
-```
-
-The value is a comma-separated list of exact hostnames or IP addresses; do not
-include a scheme, port, path, or wildcard. Loopback hosts are allowed by
-default. This escape hatch permits Next.js development resources such as HMR; it does not
-make the mutable development server authoritative. Use the managed launcher for
-policy review and DecisionSet export.
+The managed launcher pins the setup image and one exact loopback origin.
+Browser access requires a setup session; writes also require same-origin
+mutation checks. Digest verification uses Web Crypto when available and the
+tested in-bundle SHA-256 implementation otherwise. Development-only Next.js
+origin configuration does not relax the setup listener or its authentication.
 
 Bundle creation fails before writing if the materialized review would exceed
 the browser contract: 25 MiB, 5,000 nodes/proposals/coverage/findings/diff
@@ -439,34 +400,21 @@ nosh policy project \
 The complete Guard eBPF flow is intentionally split across review,
 projection, durable approval, and a short-lived single-use activation grant:
 
-1. For the one-click workflow, `./scripts/build-nosh.sh net learn` derives the tooling
-   image ID from the learned build output and builds/reuses the managed UI
-   image automatically. No SHA export is required. Deployments that require
-   independently pinned images can instead run `./scripts/setup-nosh.sh` with exact
-   local IDs; the tooling image must carry
-   `io.notty.guard.policy-tooling-abi=1`:
+1. `./scripts/build-nosh.sh net learn` derives the tooling image ID from the
+   learned build output. Provide the local setup UI image separately; learning
+   does not build or download browser dependencies. Independently reviewed
+   tooling can be selected with `./scripts/install-nosh-launchers.sh
+   --policy-tooling-image sha256:ID` or `NOSH_POLICY_TOOLING_IMAGE`.
+   It must carry `io.notty.guard.policy-tooling-abi=1`. The setup launcher
+   separately checks `NOSH_SETUP_UI_IMAGE` and `io.notty.setup.ui-abi=1`.
 
-   ```bash
-   ./scripts/setup-nosh.sh \
-     --policy-tooling-image sha256:<approved-64-hex-tooling-image-id> \
-     --policy-review-ui-image sha256:<approved-64-hex-review-ui-image-id>
-
-   # Per-run overrides remain available through NOSH_POLICY_TOOLING_IMAGE and
-   # NOSH_POLICY_REVIEW_UI_IMAGE; both values must still be exact local IDs.
-   docker image inspect --format \
-     '{{.Id}} {{index .Config.Labels "io.notty.guard.policy-tooling-abi"}}' \
-     "$NOSH_POLICY_TOOLING_IMAGE"
-   ```
-
-2. Run `./scripts/profile-build-and-review.sh --cache-mode cold`. It validates both
-   exact local images, snapshots any supplied SBOM files before candidate code
-   runs, executes bundle projection with `--pull never` and `--network none`,
-   starts the trusted tokenized graph server and a health-checked UI container
-   on one dedicated internal Docker bridge, discovers their exact addresses,
-   and opens the resulting UI link. Review every proposal and export the complete
-   `NoshPolicyDecisionSet` as `decisions.json`. Missing SBOM coverage blocks by
-   default; `--allow-missing-sbom` is an explicit review-only downgrade and
-   never makes a graph activation-eligible.
+2. Run `./scripts/profile-build-and-review.sh --cache-mode cold`. It snapshots
+   supplied SBOM files before candidate code runs, executes bundle projection
+   with `--pull never` and `--network none`, and registers the frozen graph in
+   the localhost setup service. Review every proposal and save the complete
+   `NoshPolicyDecisionSet`. Apply remains an explicit host-helper or CLI action.
+   Missing SBOM coverage blocks by default; `--allow-missing-sbom` never makes
+   a graph activation-eligible.
 
 3. Put only non-secret review inputs and generated outputs below one private
    directory. Keep the two private signing keys outside that directory and
@@ -682,9 +630,18 @@ established it:
   "namespace": "builds",
   "name": "nosh-reviewed-policy",
   "endpointSelector": { "app.kubernetes.io/name": "builder" },
+  "resolverNamespace": "kube-system",
+  "resolverSelector": { "k8s-app": "kube-dns" },
   "exclusiveOwnership": true
 }
 ```
+
+FQDN exports require the explicit resolver namespace and selector. The generated
+policy enables Cilium DNS inspection over TCP and UDP port 53 to those resolver
+pods, limited to the reviewed names, alongside the corresponding `toFQDNs`
+rules. DNS expiry follows the cluster's Cilium cache and connection tracking
+configuration. A local workload review does not authorize a Kubernetes selector;
+the selected cluster context still needs target review and deployment approval.
 
 A caller-supplied selecting-policy inventory digest is recorded for review but
 is not treated as composition proof. Until Nosh verifies the inventory
@@ -1079,11 +1036,27 @@ also stays noninteractive. Reopen without relearning or rebuilding:
 ./scripts/nosh.sh net review --workdir /absolute/workspace --revision LEARN_ID
 ```
 
-The endpoint table shows observed DNS names beside the actual address, protocol,
-and ports. Expand DNS evidence for the captured resolver and expiry. No mapping
-means no DNS evidence was captured; no reverse lookup is invented. Allow/Deny
-controls select an IP allow list. These IP rules do not follow future DNS changes.
-Unconvertible domain evidence remains visible and may block native activation.
+The endpoint table shows observed DNS names beside the address, protocol, and
+ports. Expand DNS evidence for resolver, answer, CNAME, TTL, observation time,
+expiry, and correlation metadata; unavailable fields remain unknown. No reverse
+lookup is performed. Each correlated runtime destination starts pending and
+offers **Observed IP addresses** or **Trust managed DNS**. IP mode permits one or
+more explicitly selected captured addresses. Managed DNS mode permits future
+addresses for the exact hostname through the target resolver. Switching modes
+rejects the other alternative; the UI and server reject mixed DNS/IP acceptance
+within one destination group. Both alternatives are frozen before graph hashing,
+and the group and mode are bound into PolicyIR and target export digests.
+
+Ambiguous or missing DNS correlation leaves only the captured IP available.
+HTTP hostnames, TLS names, and proxy-reported addresses do not become verified DNS
+evidence. Build capture retains IP authority where its DNS graph does not prove
+the name-to-socket correlation. Missing endpoint provenance still blocks policy
+activation, even when diagnostic traffic capture succeeds.
+
+nftables and iptables FQDN exports require explicit `internalInterfaces` and
+`upstreamServers`. Their DNS-populated address sets expire after a fixed 300
+seconds, which may differ from an observed answer's TTL. Exports disclose this
+limitation and preserve unsupported address-family and capability findings.
 
 Select allowed and denied connections; unfinished progress saves automatically.
 **Show remaining** finds unfinished decisions. Open **Review selections**, enter
@@ -1153,13 +1126,13 @@ replaces it. Existing containers keep their current policy.
 
 `build-nosh.sh net learn` captures build traffic. Its build review is useful for
 build policy, but a future workspace run requires runtime learning as above.
-UI image updates use separate review services and retain prior sessions. When
-exactly one frozen review matches the inputs and tooling image, its bundle and
-saved choices are copied and revalidated; existing services are not stopped.
-Adding SBOM evidence changes the review graph and requires reviewing the new bundle.
+Setup image updates require stopping and reopening the workspace service.
+Frozen reviews and saved choices remain in private host state. Matching
+inputs and tooling reuse the verified frozen bundle; changed SBOM evidence
+creates a different graph and requires a new review.
 
-Rebuild tooling/UI images and reinstall the Guard host bundle when updating the
-implementation; an existing exact image ID still contains its older code.
+Provide updated tooling/setup images and reinstall the Guard host bundle when
+updating its implementation; an existing exact image ID contains older code.
 
 ## Capacity checks
 

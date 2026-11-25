@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -470,7 +471,7 @@ def recorded_directory(value):
     return Path(os.path.normpath(value))
 
 
-def scan_history(home, selection=None, evidence=None):
+def scan_history(home, selection=None, evidence=None, progress=None):
     stats = collections.Counter()
     errors = collections.Counter()
     groups = {'allow': {}, 'not-yet': {}}
@@ -478,11 +479,17 @@ def scan_history(home, selection=None, evidence=None):
     seen = set()
     identities = {}
     sessions, workspaces = set(), set()
+    files = {}
     for folder in ('sessions', 'archived_sessions'):
         directory = home / folder
         if folder == 'sessions' and not directory.exists():
             errors['missing-' + folder] += 1
-        for path in regular_files(directory, '.jsonl', errors):
+        files[folder] = list(regular_files(directory, '.jsonl', errors))
+    total = sum(len(paths) for paths in files.values())
+    for paths in files.values():
+        for path in paths:
+            if progress is not None:
+                progress(stats['source_files'] + 1, total, path.relative_to(home))
             label = source_label(path.relative_to(home))
             source = {'source': label, 'requests': 0, 'errors': {}}
             source_errors = collections.Counter()
@@ -594,6 +601,8 @@ def scan_history(home, selection=None, evidence=None):
                 source_errors['unreadable-or-nonregular-files'] += 1
             source['errors'] = dict(source_errors)
             errors.update(source_errors)
+    if progress is not None:
+        progress(total, total, None)
     for key in ('raw_requests', 'unique_requests', 'duplicate_requests', 'allow_requests', 'not-yet_requests'):
         stats.setdefault(key, 0)
     assert stats['raw_requests'] == stats['unique_requests'] + stats['duplicate_requests']
@@ -686,6 +695,24 @@ def make_private_parents(path):
                 raise
 
 
+def history_progress(index, total, path):
+    interactive = sys.stderr.isatty()
+    if path is None:
+        message = f'Session files inspected: {index}/{total}. Checking rules and writing reports…'
+    else:
+        # Show actual filenames locally; retain existing redaction in captured logs.
+        label = str(path) if interactive else source_label(path)
+        label = json.dumps(label, ensure_ascii=True)[1:-1]
+        prefix = f'Scanning {index}/{total}: '
+        if interactive:
+            available = max(8, shutil.get_terminal_size().columns - len(prefix) - 1)
+            if len(label) > available:
+                label = '...' + label[-(available - 3):]
+        message = prefix + label
+    print(('\r\x1b[2K' if interactive else '') + message,
+          end='' if interactive and path is not None else '\n', file=sys.stderr, flush=True)
+
+
 def run(home, output, cwd, selection=None, request_details=False):
     home, cwd = home.resolve(), cwd.resolve()
     if not home.is_dir() or not (home / 'sessions').is_dir():
@@ -698,7 +725,7 @@ def run(home, output, cwd, selection=None, request_details=False):
         raise ValueError('reports must be outside the repository and Codex home')
     make_private_parents(output.parent)
     output.mkdir(mode=0o700)  # Refuse to overwrite an earlier report.
-    print('Scanning session files; no historical requests will be executed.', file=sys.stderr, flush=True)
+    print('Discovering session files; no historical requests will be executed.', file=sys.stderr, flush=True)
     selection = selection or history_scope('all', cwd)
     print(f"History scope: {selection['kind']} — {selection['root'] or 'all available sessions'}; all recorded dates", flush=True)
     evidence = None
@@ -708,7 +735,7 @@ def run(home, output, cwd, selection=None, request_details=False):
         spec.loader.exec_module(module)
         evidence = module.Evidence(output)
     try:
-        stats, errors, groups, sources = scan_history(home, selection, evidence)
+        stats, errors, groups, sources = scan_history(home, selection, evidence, progress=history_progress)
         descriptor = evidence.finish() if evidence is not None else None
     except BaseException:
         if evidence is not None:

@@ -19,7 +19,7 @@ resolve_script_dir() {
 }
 
 BUNDLE_ROOT="$(resolve_script_dir)"
-PREFIX="/usr/local"
+PREFIX="/opt/notty"
 INSTALL_BASE=""
 RELEASES_DIR=""
 CURRENT_LINK=""
@@ -30,8 +30,14 @@ REPLACE_SUDOERS=0
 ENABLE_NOW=0
 DEEP_VERIFY=0
 PURGE_CONFIG=0
+PURGE_ALL_CONFIG=0
 PURGE_STATE=0
 FORCE=0
+INCOMPLETE=0
+SESSION_YES=0
+SESSION_CHOICE=""
+SESSION_CLEAR=""
+SESSION_PATH=""
 SUDOERS_GROUP=""
 RECEIPT_MANIFEST_DIGEST=""
 RECEIPT_PRESENT=0
@@ -43,11 +49,22 @@ usage() {
   cat <<'EOF'
 Usage:
   ./install.sh install [options]
+  ./install.sh preflight [--prefix ABS] [--enable-now]
   ./install.sh verify [options]
   ./install.sh uninstall [options]
 
+Session protection:
+  --yes                    accept default-Yes session prompts
+  --codex-sessions-root ABS explicit host .codex/sessions path
+  --enable-session-protection / --disable-session-protection
+                           install without prompting for this choice
+  --clear-session-attributes / --keep-session-attributes
+                           uninstall without prompting for this choice
+  --preserve-session-protection
+                           internal replacement: retain configuration and flags
+
 Common options:
-  --prefix ABS             software prefix (default: /usr/local)
+  --prefix ABS             software prefix (default: /opt/notty)
 
 Install options:
   --enable-now             enable and start nosh-guardd after verification
@@ -61,12 +78,19 @@ Verify options:
 
 Uninstall options:
   --purge-config           remove only configuration files installed by bundle
+  --purge-all-config       remove the entire verified /etc/nosh-guard tree
+                           session protection remains a separate option
   --purge-state            irreversibly remove /var/lib/nosh-guard
   --force                  remove deployed files even if they drifted
+  --incomplete             remove known leftovers when the receipt is absent;
+                           no build, installation, or service startup
 
 Uninstall preserves configuration and evidence state unless the corresponding
 purge option is explicit. The archive supplies its pinned target-host Node
 runtime; no action installs Docker, Tetragon, Inspektor Gadget, or toolchains.
+Preflight verifies the replacement bundle, host destinations and retained
+configuration without installing files or stopping services. It uses temporary
+rendered files and requires the same privilege as installation.
 EOF
 }
 
@@ -93,6 +117,15 @@ shift
 
 while (($#)); do
   case "$1" in
+    --yes) SESSION_YES=1; shift ;;
+    --enable-session-protection) SESSION_CHOICE=enable; shift ;;
+    --disable-session-protection) SESSION_CHOICE=disable; shift ;;
+    --preserve-session-protection) SESSION_CHOICE=preserve; shift ;;
+    --clear-session-attributes) SESSION_CLEAR=clear; shift ;;
+    --keep-session-attributes) SESSION_CLEAR=keep; shift ;;
+    --codex-sessions-root)
+      [[ -n ${2:-} ]] || { printf 'session root requires a path\n' >&2; exit 2; }
+      SESSION_PATH=$2; shift 2 ;;
     --prefix)
       [[ -n "${2:-}" ]] || {
         printf 'install.sh: --prefix requires a value\n' >&2
@@ -106,7 +139,7 @@ while (($#)); do
       shift
       ;;
     --enable-now)
-      [[ "$ACTION" == install ]] || {
+      [[ "$ACTION" == install || "$ACTION" == preflight ]] || {
         printf 'install.sh: --enable-now is valid only with install\n' >&2
         exit 2
       }
@@ -169,12 +202,28 @@ while (($#)); do
       PURGE_CONFIG=1
       shift
       ;;
+    --purge-all-config)
+      [[ "$ACTION" == uninstall ]] || {
+        printf 'install.sh: --purge-all-config is valid only with uninstall\n' >&2
+        exit 2
+      }
+      PURGE_ALL_CONFIG=1
+      shift
+      ;;
     --purge-state)
       [[ "$ACTION" == uninstall ]] || {
         printf 'install.sh: --purge-state is valid only with uninstall\n' >&2
         exit 2
       }
       PURGE_STATE=1
+      shift
+      ;;
+    --incomplete)
+      [[ "$ACTION" == uninstall ]] || {
+        printf 'install.sh: --incomplete is valid only with uninstall\n' >&2
+        exit 2
+      }
+      INCOMPLETE=1
       shift
       ;;
     --force)
@@ -197,8 +246,14 @@ while (($#)); do
   esac
 done
 
+if [[ -n $SESSION_CLEAR && $ACTION != uninstall ]]; then
+  printf 'install.sh: attribute cleanup options require uninstall\n' >&2; exit 2
+fi
+if [[ ( -n $SESSION_PATH || $SESSION_CHOICE == enable || $SESSION_CHOICE == disable ) && $ACTION != install ]]; then
+  printf 'install.sh: session configuration options require install\n' >&2; exit 2
+fi
 case "$ACTION" in
-  install|verify|uninstall) ;;
+  install|preflight|verify|uninstall) ;;
   *)
     printf 'install.sh: unknown action: %s\n' "$ACTION" >&2
     usage >&2
@@ -422,7 +477,9 @@ check_node_runtime() {
     return 1
   }
   metadata="$(stat -Lc '%u %a' "$node_binary")"
-  if [[ "$metadata" != '0 755' ]]; then
+  local expected_owner=0
+  [[ "$ACTION" != preflight ]] || expected_owner="${SUDO_UID:-0}"
+  if [[ "$metadata" != "$expected_owner 755" ]]; then
     printf 'install.sh: bundled Node runtime has unsafe owner/mode: %s\n' \
       "$metadata" >&2
     return 1
@@ -531,7 +588,13 @@ check_config_preflight() {
     ((REPLACE_CONFIG == 0)); then
     printf 'install.sh: authoritative configuration drifted: %s\n' \
       "$destination_path" >&2
-    printf 'install.sh: review it, then re-run with --replace-config\n' >&2
+    printf 'install.sh: after reviewing the drift, run from your Nosh checkout:\n' >&2
+    printf '  ./scripts/nosh.sh install --guard-prefix %q --replace-config\n' "$PREFIX" >&2
+    printf 'install.sh: or, from a retained extracted host bundle directory:\n' >&2
+    printf '  sudo ./install.sh install --prefix %q --replace-config' "$PREFIX" >&2
+    ((ENABLE_NOW == 0)) || printf ' --enable-now' >&2
+    ((DEEP_VERIFY == 0)) || printf ' --deep-verify' >&2
+    printf '\ninstall.sh: replaces authoritative adapter/version files only; preserves the operator network contract, state, and evidence.\n' >&2
     return 1
   fi
 }
@@ -736,6 +799,155 @@ render_release_layout() {
     --output-dir "$RENDER_STAGING"
 }
 
+# Session configuration is separate from evidence and survives replacement installs.
+SESSION_CONFIG=/etc/nosh-guard-sessions.conf
+SESSION_DROPIN=/etc/systemd/system/nosh-guardd.service.d/50-nosh-sessions.conf
+
+session_read_config() {
+  SESSION_ROOT=''
+  SESSION_ENABLED=false
+  [[ -e $SESSION_CONFIG || -L $SESSION_CONFIG ]] || return 0
+  [[ -f $SESSION_CONFIG && ! -L $SESSION_CONFIG && $(stat -Lc '%u %a %h' "$SESSION_CONFIG") == '0 600 1' ]] || {
+    printf 'install.sh: unsafe session configuration\n' >&2; return 1;
+  }
+  [[ $(wc -l < "$SESSION_CONFIG") == 2 ]] || {
+    printf 'install.sh: malformed session configuration\n' >&2; return 1;
+  }
+  { IFS= read -r SESSION_ROOT; IFS= read -r SESSION_ENABLED; } < "$SESSION_CONFIG"
+  [[ $SESSION_ENABLED == true || $SESSION_ENABLED == false ]] || return 1
+  [[ $SESSION_ENABLED != true || -n $SESSION_ROOT ]] || return 1
+  [[ -z $SESSION_ROOT ]] || session_validate_root
+}
+
+session_validate_root() {
+  [[ $SESSION_ROOT =~ ^/[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*/\.codex/sessions$ && $(readlink -m -- "$SESSION_ROOT") == "$SESSION_ROOT" ]] || {
+    printf 'install.sh: unsafe session root: %s\n' "$SESSION_ROOT" >&2; return 1;
+  }
+}
+
+session_answer() {
+  local answer
+  if ((SESSION_YES)); then return 0; fi
+  [[ -t 0 ]] || { printf 'install.sh: session protection requires an explicit option or --yes without a terminal\n' >&2; return 2; }
+  while true; do
+    read -r -p "$1 [Y/n]: " answer || return 2
+    case "$answer" in ''|y|Y|yes|YES) return 0;; n|N|no|NO) return 1;; esac
+  done
+}
+
+session_prepare_install() {
+  local saved answer account user_home user_uid user_gid
+  session_read_config
+  saved=$SESSION_ROOT
+  if [[ $SESSION_CHOICE == preserve ]]; then return 0; fi
+  if [[ -z $SESSION_CHOICE && -z $SESSION_PATH && -f $SESSION_CONFIG ]]; then return 0; fi
+  SESSION_ROOT=${SESSION_PATH:-$saved}
+  if [[ $SESSION_CHOICE == disable ]]; then
+    [[ -z $SESSION_ROOT ]] || session_validate_root
+    SESSION_ENABLED=false; return 0
+  fi
+  SESSION_ENABLED=true
+  if [[ -z $SESSION_ROOT ]]; then
+    [[ ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_UID:-0} != 0 ]] || {
+      printf 'install.sh: specify --codex-sessions-root PATH or --disable-session-protection (no invoking user)\n' >&2; return 1;
+    }
+    account=$(getent passwd "$SUDO_UID") || return 1
+    IFS=: read -r _ _ user_uid user_gid _ user_home _ <<< "$account"
+    SESSION_ROOT=$user_home/.codex/sessions
+  fi
+  session_validate_root
+  if [[ -z $SESSION_CHOICE ]]; then
+    if session_answer "Enable append-only protection for $SESSION_ROOT?"; then :; else
+      answer=$?; ((answer == 1)) || return "$answer"
+      SESSION_ENABLED=false; return 0
+    fi
+  fi
+  # Missing directories must belong to the profile's account, never root by accident.
+  if [[ ! -d $SESSION_ROOT ]]; then
+    user_home=${SESSION_ROOT%/.codex/sessions}
+    [[ -d $user_home ]] || { printf 'install.sh: session home is missing: %s\n' "$user_home" >&2; return 1; }
+    user_uid=$(stat -c %u "$user_home"); user_gid=$(stat -c %g "$user_home")
+    [[ -d $user_home/.codex ]] || install -d -m 700 -o "$user_uid" -g "$user_gid" "$user_home/.codex"
+    install -d -m 700 -o "$user_uid" -g "$user_gid" "$SESSION_ROOT"
+  fi
+}
+
+session_write_config() {
+  [[ $SESSION_CHOICE != preserve ]] || return 0
+  check_managed_directory /etc/systemd/system/nosh-guardd.service.d
+  check_deployment_target "$SESSION_DROPIN"
+  check_deployment_target "$SESSION_CONFIG"
+  install -d -m 755 /etc/systemd/system/nosh-guardd.service.d
+  printf '%s\n%s\n' "$SESSION_ROOT" "$SESSION_ENABLED" > "$SESSION_CONFIG"
+  chmod 600 "$SESSION_CONFIG"
+  if [[ $SESSION_ENABLED == true ]]; then
+    printf '[Service]\nEnvironment=NOSH_GUARD_CODEX_SESSIONS_ROOT=%s\nReadWritePaths=%s\n' "$SESSION_ROOT" "$SESSION_ROOT" > "$SESSION_DROPIN"
+    chmod 644 "$SESSION_DROPIN"
+    ENABLE_NOW=1
+  else
+    rm -f -- "$SESSION_DROPIN"
+  fi
+}
+
+session_verify_health() {
+  [[ $SESSION_ENABLED == true ]] || return 0
+  # Use the bundled runtime; no host package installation is needed.
+  local runtime="$CURRENT_LINK/payload/runtime/node"
+  if [[ ! -x $runtime ]]; then
+    printf 'install.sh: WARNING: cannot check session monitor health: bundled runtime unavailable\n' >&2; return 0
+  fi
+  "$runtime" --input-type=module - "$SESSION_ROOT" <<'JS'
+import http from 'node:http';
+const expected = process.argv[2];
+let reason = 'no response';
+for (let attempt = 0; attempt < 10; attempt++) {
+  try {
+    const data = await new Promise((resolve, reject) => {
+      const req = http.get({socketPath:'/run/nosh-guardd.sock',path:'/v1/health'}, res => {
+        let body=''; res.on('data', c => body += c); res.on('end', () => {try {resolve(JSON.parse(body));} catch(e) {reject(e);}});
+      });
+      req.setTimeout(2000, () => req.destroy(new Error('health timeout'))); req.on('error', reject);
+    });
+    const m = data.sessionMonitor;
+    if (m?.enabled && m.root === expected && m.status === 'healthy' && m.ok) {
+      console.log(`install.sh: session protection healthy (${m.mode}): ${expected}`);
+      if (m.mode === 'periodic') console.log(`install.sh: BPF unavailable (${m.fallbackReason}); scanning every 60 seconds`); process.exit(0);
+    }
+    reason = JSON.stringify(m ?? 'sessionMonitor missing');
+  } catch(e) {reason = e.message;}
+  await new Promise(resolve => setTimeout(resolve, 500));
+}
+console.error(`install.sh: WARNING: session protection unavailable: ${reason}; launch remains best effort`);
+JS
+}
+
+session_prepare_uninstall() {
+  session_read_config
+  [[ $SESSION_CHOICE != preserve && -n $SESSION_ROOT ]] || return 0
+  [[ -n $SESSION_CLEAR ]] && return 0
+  local answer
+  if session_answer "Remove append-only attributes from $SESSION_ROOT and its contents?"; then
+    SESSION_CLEAR=clear
+  else
+    answer=$?; ((answer == 1)) || return "$answer"; SESSION_CLEAR=keep
+  fi
+}
+
+session_cleanup() {
+  [[ $SESSION_CHOICE != preserve ]] || return 0
+  if [[ -n $SESSION_ROOT && $SESSION_CLEAR == clear ]]; then
+    "$PREFIX/libexec/nosh-guard/nosh-sessions-monitor" --clear-root "$SESSION_ROOT" || {
+      printf 'install.sh: session cleanup incomplete for %s; installation retained for retry\n' "$SESSION_ROOT" >&2; return 1;
+    }
+  elif [[ -n $SESSION_ROOT ]]; then
+    printf 'install.sh: append-only attributes retained in %s\n' "$SESSION_ROOT"
+  fi
+  check_managed_directory /etc/systemd/system/nosh-guardd.service.d
+  check_deployment_target "$SESSION_DROPIN"
+  check_deployment_target /run/nosh-session-monitor.json
+  rm -f -- "$SESSION_DROPIN" "$SESSION_CONFIG" /run/nosh-session-monitor.json
+}
+
 run_install() {
   local package_version
   local node_version
@@ -760,12 +972,11 @@ run_install() {
   else
     receipt_status=$?
     ((receipt_status == 1)) || return "$receipt_status"
-    if [[ "$PREFIX" != /usr/local ]] && \
-      [[ -e /etc/systemd/system/nosh-guardd.service || \
+    if [[ -e /etc/systemd/system/nosh-guardd.service || \
         -L /etc/systemd/system/nosh-guardd.service ]]
     then
       printf '%s\n' \
-        'install.sh: an unreceipted Nosh unit already exists; refusing a custom-prefix install' >&2
+        'install.sh: an unreceipted Nosh unit already exists; refusing installation' >&2
       return 1
     fi
   fi
@@ -867,22 +1078,71 @@ run_install() {
     payload/docs/nosh-http-capture-contract.md \
     payload/lib/authState.js \
     payload/lib/guardGatewayAuth.js \
+    payload/lib/auditClient.cjs \
+    payload/lib/auditClient.js \
+    payload/lib/codexAuditSource.js \
+    payload/lib/audit/payload-chunks.js \
+    payload/lib/audit/record.js \
+    payload/lib/guardd/audit-ledger.js \
+    payload/lib/guardd/audit-network-evidence.js \
+    payload/lib/guardd/ordinary-inspection.js \
+    payload/lib/guardd/runtime-inspection-evidence.js \
+    payload/lib/guardd/inspection-reconciliation.js \
+    payload/lib/nosh/inspection.py \
+    payload/lib/nosh/guard_paths.py \
+    payload/lib/guardd/audit-server.js \
+    payload/lib/guardd/cli/guard.mjs \
+    payload/lib/guardd/cli/gateway.mjs \
+    payload/lib/guardd/cli/fail-closed.mjs \
+    payload/lib/guardd/cli/tetragon-verify.mjs \
+    payload/lib/guardd/cli/audit-broker.mjs \
+    payload/lib/guardd/cli/audit-codex.mjs \
+    payload/lib/guardd/cli/qemu-audit.mjs \
     payload/lib/guard/review/gateway-host.js \
+    payload/lib/guard/review/network-choice.js \
     payload/lib/guardd/workload.js \
     payload/config/codex-resources.json \
     payload/scripts/nosh-tool-policy.py \
     payload/lib/guardd/tool-policy.js \
     payload/scripts/codex-state.py \
+    payload/scripts/nosh-diagnostic.py \
+    payload/lib/nosh/diagnostics.py \
+    payload/lib/nosh/maintenance.py \
+    payload/lib/guardd/diagnostics.js \
+    payload/lib/guardd/workspace-maintenance.js \
+    payload/lib/nosh/codex_resources.py \
+    payload/lib/nosh/codex_profile.py \
+    payload/lib/nosh/codex_monitor.py \
+    payload/lib/nosh/codex_lock.py \
+    payload/lib/nosh/terminal.py \
+    payload/lib/nosh/codex_launch.py \
+    payload/lib/nosh/image_home.py \
+    payload/scripts/nosh-image-home.py \
+    payload/scripts/nosh-codex-container.py \
     payload/lib/guardd/agent-baselines.js \
+    payload/lib/guardd/network-inputs.js \
     payload/lib/guardd/executable-baseline.js \
     payload/lib/guardd/auth-reset-worker.js \
     payload/lib/guardd/auth-state.js \
+    payload/lib/guardd/session-monitor.js \
+    payload/lib/guardd/burp-capture-manager.js \
+    payload/lib/guardd/burp-archive-viewer.js \
+    payload/lib/guardd/burp-build-owner.js \
+    payload/scripts/nosh-stop-burp-build.py \
+    payload/scripts/nosh-reinstall-burp-inventory.py \
+    payload/scripts/nosh-reinstall-burp-stop.mjs \
+    payload/scripts/nosh-burp-monitor.mjs \
+    payload/scripts/nosh-burp-ui-bridge.mjs \
     payload/lib/guardd/http-capture-manager.js \
+    payload/lib/guardd/http-capture-index.js \
     payload/lib/guardd/http-content-store.js \
     payload/lib/guardd/http-evidence.js \
     payload/scripts/nosh-mitmproxy-addon.py \
     payload/scripts/nosh-mitmproxy-capture.sh \
     payload/scripts/nosh-gateway.mjs \
+    payload/scripts/nosh-audit-broker.mjs \
+    payload/scripts/nosh-audit-codex.mjs \
+    payload/scripts/nosh-qemu-audit.mjs \
     payload/templates/deploy/host/nosh-gateway \
     payload/templates/deploy/host/nosh-guard \
     payload/templates/deploy/host/nosh-guardd \
@@ -894,6 +1154,7 @@ run_install() {
     payload/libexec/nosh-build/nosh-url-loader \
     payload/libexec/nosh-guard/nosh-l4-loader \
     payload/libexec/nosh-guard/nosh-egress-loader \
+    payload/libexec/nosh-guard/nosh-sessions-monitor \
     payload/libexec/nosh-guard/nosh_egress.bpf.o \
     payload/libexec/nosh-guard/nosh_egress.bpf.o.sha256 \
     payload/libexec/nosh-guard/ensure-nosh-guard-bpffs \
@@ -909,6 +1170,23 @@ run_install() {
     }
   done
 
+  if [[ "$ACTION" == preflight ]]; then
+    check_node_runtime "$BUNDLE_ROOT/payload/runtime/node" "$node_version" "$node_sha256"
+    render_release_layout "$BUNDLE_ROOT"
+    check_config_preflight "$RENDER_STAGING/config/nosh-guard/adapters.json" /etc/nosh-guard/adapters.json
+    check_config_preflight "$RENDER_STAGING/config/nosh-guard/versions.json" /etc/nosh-guard/versions.json
+    check_config_preflight "$RENDER_STAGING/config/nosh-build/adapters.json" /etc/nosh-guard/build-adapters.json
+    check_config_preflight "$RENDER_STAGING/config/nosh-build/versions.json" /etc/nosh-guard/build-versions.json
+    check_operator_config /etc/nosh-guard/network-contract.json
+    if [[ -e /etc/sudoers.d/nosh-build-profile || -L /etc/sudoers.d/nosh-build-profile ]]; then
+      adopt_existing_sudoers_group
+      install_sudoers "$SUDOERS_GROUP" check
+    fi
+    printf 'install.sh: replacement preflight passed; installation and services unchanged\n'
+    return 0
+  fi
+
+  session_prepare_install
   release_id="${package_version}-${architecture}-${manifest_digest}"
   release_path="$RELEASES_DIR/$release_id"
   install -d -o root -g root -m 0755 "$RELEASES_DIR"
@@ -952,6 +1230,7 @@ run_install() {
       "$INSTALL_STAGING/payload/libexec/nosh-build/nosh-url-loader" \
       "$INSTALL_STAGING/payload/libexec/nosh-guard/nosh-l4-loader" \
       "$INSTALL_STAGING/payload/libexec/nosh-guard/nosh-egress-loader" \
+      "$INSTALL_STAGING/payload/libexec/nosh-guard/nosh-sessions-monitor" \
       "$INSTALL_STAGING/payload/libexec/nosh-guard/ensure-nosh-guard-bpffs" \
       "$INSTALL_STAGING/payload/templates/libexec/nosh-guard/nosh-guard-host-verify" \
       "$INSTALL_STAGING/payload/runtime/node" \
@@ -1003,6 +1282,7 @@ run_install() {
     "$PREFIX/libexec/nosh-build/nosh-url-loader" \
     "$PREFIX/libexec/nosh-guard/nosh-l4-loader" \
     "$PREFIX/libexec/nosh-guard/nosh-egress-loader" \
+    "$PREFIX/libexec/nosh-guard/nosh-sessions-monitor" \
     "$PREFIX/libexec/nosh-guard/nosh_egress.bpf.o" \
     "$PREFIX/libexec/nosh-guard/nosh_egress.bpf.o.sha256" \
     "$PREFIX/libexec/nosh-guard/ensure-nosh-guard-bpffs" \
@@ -1016,6 +1296,7 @@ run_install() {
     "$PREFIX/share/doc/notty/LICENSE" \
     "$PREFIX/share/doc/notty/THIRD_PARTY_NOTICES.md" \
     "$PREFIX/share/doc/notty/NODE_LICENSE" \
+    "$PREFIX/share/doc/notty/nosh-sessions.md" \
     "$PREFIX/share/doc/notty/nosh-bpf-0BSD.txt" \
     "$PREFIX/share/doc/notty/nosh-bpf-GPL-2.0-only.txt" \
     "$RECEIPT_PATH"
@@ -1079,6 +1360,9 @@ run_install() {
   install -o root -g root -m 0755 \
     "$release_path/payload/libexec/nosh-guard/nosh-egress-loader" \
     "$PREFIX/libexec/nosh-guard/nosh-egress-loader"
+  install -o root -g root -m 0755 \
+    "$release_path/payload/libexec/nosh-guard/nosh-sessions-monitor" \
+    "$PREFIX/libexec/nosh-guard/nosh-sessions-monitor"
   install -o root -g root -m 0644 \
     "$release_path/payload/libexec/nosh-guard/nosh_egress.bpf.o" \
     "$PREFIX/libexec/nosh-guard/nosh_egress.bpf.o"
@@ -1131,6 +1415,7 @@ run_install() {
     LICENSE \
     THIRD_PARTY_NOTICES.md \
     NODE_LICENSE \
+    nosh-sessions.md \
     nosh-bpf-0BSD.txt \
     nosh-bpf-GPL-2.0-only.txt
   do
@@ -1153,6 +1438,7 @@ run_install() {
   "$PREFIX/libexec/nosh-guard/nosh-guard-host-verify" \
     --prefix "$PREFIX" "${verify_args[@]}"
 
+  session_write_config
   if systemd_available; then
     systemctl daemon-reload
     systemctl enable --now nosh-guard-bpffs.service
@@ -1165,6 +1451,7 @@ run_install() {
     fi
   fi
 
+  session_verify_health
   printf 'install.sh: installed Nosh Guard %s\n' "$package_version"
   printf 'install.sh: current release: %s\n' "$release_path"
   if [[ -z "$SUDOERS_GROUP" ]]; then
@@ -1184,6 +1471,7 @@ managed_paths() {
     "$PREFIX/libexec/nosh-build/nosh-url-loader" \
     "$PREFIX/libexec/nosh-guard/nosh-l4-loader" \
     "$PREFIX/libexec/nosh-guard/nosh-egress-loader" \
+    "$PREFIX/libexec/nosh-guard/nosh-sessions-monitor" \
     "$PREFIX/libexec/nosh-guard/nosh_egress.bpf.o" \
     "$PREFIX/libexec/nosh-guard/nosh_egress.bpf.o.sha256" \
     "$PREFIX/libexec/nosh-guard/ensure-nosh-guard-bpffs" \
@@ -1197,6 +1485,7 @@ managed_paths() {
     "$PREFIX/share/doc/notty/LICENSE" \
     "$PREFIX/share/doc/notty/THIRD_PARTY_NOTICES.md" \
     "$PREFIX/share/doc/notty/NODE_LICENSE" \
+    "$PREFIX/share/doc/notty/nosh-sessions.md" \
     "$PREFIX/share/doc/notty/nosh-bpf-0BSD.txt" \
     "$PREFIX/share/doc/notty/nosh-bpf-GPL-2.0-only.txt" \
     /etc/sudoers.d/nosh-build-profile
@@ -1243,6 +1532,87 @@ validate_sudoers_removal() {
   fi
 }
 
+incomplete_managed_paths() {
+  local target
+  while IFS= read -r target; do
+    # Shared generic documentation cannot be attributed without a receipt.
+    case "$target" in
+      "$PREFIX/share/doc/notty/LICENSE"|"$PREFIX/share/doc/notty/THIRD_PARTY_NOTICES.md"|"$PREFIX/share/doc/notty/NODE_LICENSE") continue ;;
+    esac
+    printf '%s\n' "$target"
+  done < <(managed_paths)
+}
+
+check_config_purge_tree() (
+  local directory="$1"
+  local target
+
+  set +f
+  unset GLOBIGNORE
+  shopt -s dotglob nullglob
+  check_managed_directory "$directory"
+  for target in "$directory"/*; do
+    if [[ -d "$target" && ! -L "$target" ]]; then
+      check_config_purge_tree "$target"
+    else
+      check_deployment_target "$target"
+    fi
+  done
+)
+
+validate_all_config_purge() {
+  local directory=/etc/nosh-guard
+
+  check_managed_directory /etc
+  check_managed_directory "$directory"
+  [[ -e "$directory" ]] || return 0
+  # The fixed namespace has no mountinfo-escaped characters. Matching its exact
+  # path and slash-delimited descendants also detects same-device bind mounts.
+  if ! awk -v target="$directory" '
+    $5 == target || index($5, target "/") == 1 { exit 1 }
+  ' /proc/self/mountinfo; then
+    printf 'install.sh: cannot purge mounted configuration or verify its mount boundaries: %s\n' "$directory" >&2
+    return 1
+  fi
+  check_config_purge_tree "$directory"
+}
+
+validate_incomplete_uninstall() {
+  local target unit expected package_status package_result
+  ((FORCE == 0)) || { printf 'install.sh: --incomplete cannot be combined with --force\n' >&2; return 1; }
+  if command -v dpkg-query >/dev/null 2>&1; then
+    if package_status=$(dpkg-query -W -f='${Status}' notty-nosh 2>/dev/null); then
+      case "$package_status" in
+        *' not-installed'|*' config-files') ;;
+        *) printf 'install.sh: use the package manager to remove notty-nosh\n' >&2; return 1 ;;
+      esac
+    else
+      package_result=$?
+      ((package_result == 1)) || return "$package_result"
+    fi
+  fi
+  assert_safe_install_base
+  while IFS= read -r target; do
+    check_managed_directory "$(dirname "$target")"
+    check_deployment_target "$target"
+  done < <(incomplete_managed_paths)
+  for unit in nosh-guardd nosh-guard-bpffs; do
+    target="/etc/systemd/system/$unit.service"
+    [[ -f "$target" ]] || continue
+    expected="$PREFIX/bin/nosh-guardd"
+    [[ "$unit" != nosh-guard-bpffs ]] || expected="$PREFIX/libexec/nosh-guard/ensure-nosh-guard-bpffs"
+    [[ "$(sed -n 's/^ExecStart=//p' "$target")" == "$expected" ]] || {
+      printf 'install.sh: service does not belong to prefix %s: %s\n' "$PREFIX" "$target" >&2
+      return 1
+    }
+  done
+  if ((PURGE_CONFIG == 1)); then
+    for target in adapters.json build-adapters.json build-versions.json network-contract.json versions.json; do
+      check_deployment_target "/etc/nosh-guard/$target"
+    done
+  fi
+}
+
 run_uninstall() {
   local current_root=""
   local deployed_path
@@ -1253,7 +1623,12 @@ run_uninstall() {
     printf 'install.sh: internal unsafe uninstall root\n' >&2
     return 1
   }
-  if load_install_receipt; then
+  if ((INCOMPLETE == 1)); then
+    [[ ! -e "$RECEIPT_PATH" && ! -L "$RECEIPT_PATH" ]] || {
+      printf 'install.sh: incomplete cleanup requires an absent receipt; use normal uninstall\n' >&2
+      return 1
+    }
+  elif load_install_receipt; then
     :
   else
     receipt_status=$?
@@ -1285,6 +1660,12 @@ run_uninstall() {
   do
     check_managed_directory "$trusted_directory"
   done
+  if ((PURGE_ALL_CONFIG == 1)); then
+    validate_all_config_purge
+  fi
+  if ((INCOMPLETE == 1)); then
+    validate_incomplete_uninstall
+  fi
   if [[ -L "$CURRENT_LINK" ]]; then
     current_root="$(readlink -f "$CURRENT_LINK")"
     case "$current_root" in
@@ -1294,18 +1675,20 @@ run_uninstall() {
         return 1
         ;;
     esac
-    [[ -f "$current_root/manifest.sha256" && \
-      "$(sha256sum "$current_root/manifest.sha256" | awk '{print $1}')" \
-        == "$RECEIPT_MANIFEST_DIGEST" ]] || {
-      printf 'install.sh: current release does not match the installation receipt\n' >&2
-      return 1
-    }
-  elif ((FORCE == 0)); then
+    if ((INCOMPLETE == 0)); then
+      [[ -f "$current_root/manifest.sha256" && \
+        "$(sha256sum "$current_root/manifest.sha256" | awk '{print $1}')" \
+          == "$RECEIPT_MANIFEST_DIGEST" ]] || {
+        printf 'install.sh: current release does not match the installation receipt\n' >&2
+        return 1
+      }
+    fi
+  elif ((FORCE == 0 && INCOMPLETE == 0)); then
     printf 'install.sh: current release link is missing; use --force to continue\n' >&2
     return 1
   fi
 
-  if [[ -n "$current_root" ]] && ((FORCE == 0)); then
+  if [[ -n "$current_root" ]] && ((FORCE == 0 && INCOMPLETE == 0)); then
     "$PREFIX/libexec/nosh-guard/nosh-guard-host-verify" \
       --prefix "$PREFIX" --service || {
       printf 'install.sh: installation verification failed; use --force only after review\n' >&2
@@ -1313,14 +1696,20 @@ run_uninstall() {
     }
   fi
   validate_sudoers_removal
+  session_prepare_uninstall
 
   if systemd_available; then
     systemctl disable --now nosh-guardd.service >/dev/null 2>&1 || true
     systemctl disable --now nosh-guard-bpffs.service >/dev/null 2>&1 || true
   fi
+  if [[ $SESSION_CLEAR == clear ]] && systemd_available && systemctl is-active --quiet nosh-guardd.service; then
+    printf 'install.sh: monitor service is still active; refusing attribute cleanup\n' >&2
+    return 1
+  fi
+  session_cleanup
   while IFS= read -r deployed_path; do
     rm -f -- "$deployed_path"
-  done < <(managed_paths)
+  done < <(if ((INCOMPLETE == 1)); then incomplete_managed_paths; else managed_paths; fi)
   if [[ -d "$INSTALL_BASE" && ! -L "$INSTALL_BASE" ]]; then
     [[ "$(stat -Lc '%u' "$INSTALL_BASE")" == 0 ]] || {
       printf 'install.sh: refusing non-root-owned install tree removal\n' >&2
@@ -1330,7 +1719,11 @@ run_uninstall() {
   fi
   rm -f -- "$RECEIPT_PATH"
 
-  if ((PURGE_CONFIG == 1)); then
+  if ((PURGE_ALL_CONFIG == 1)); then
+    validate_all_config_purge
+    rm -rf --one-file-system -- /etc/nosh-guard
+    printf 'install.sh: permanently removed the verified /etc/nosh-guard configuration tree\n'
+  elif ((PURGE_CONFIG == 1)); then
     rm -f -- \
       /etc/nosh-guard/adapters.json \
       /etc/nosh-guard/build-adapters.json \
@@ -1355,7 +1748,7 @@ run_uninstall() {
 }
 
 case "$ACTION" in
-  install)
+  install|preflight)
     run_install
     ;;
   verify)

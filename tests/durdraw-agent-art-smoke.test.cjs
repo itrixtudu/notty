@@ -219,6 +219,20 @@ test('artist prompts contain the assigned UUID and lock protocol but no OTP valu
   assert.doesNotMatch(prompt, new RegExp(otpValue));
   assert.doesNotMatch(prompt, new RegExp(otpUuid));
   assert.doesNotMatch(prompt, /MCP_SPAWN_OTP|NOTTY_MCP_SPAWN_OTP/);
+  assert.doesNotMatch(prompt, /set_nickname/);
+  assert.match(prompt, /principal is assigned by the operator-issued credential/);
+});
+
+test('live art smoke fails before resources or models when scoped orchestration is unavailable', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'durdraw-disabled-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const output = path.join(root, 'must-not-exist');
+  const result = require('node:child_process').spawnSync(process.execPath, [
+    path.resolve(__dirname, '../scripts/durdraw-agent-art-smoke.mjs'), '--output-dir', output,
+  ], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /requires operator-issued per-artist and observer/);
+  assert.equal(fs.existsSync(output), false);
 });
 
 test('workspace instructions make filesystem locks authoritative for ANSI writes', async () => {

@@ -92,7 +92,7 @@ function listFiles(root) {
   return visit(root).sort();
 }
 
-function runRenderer(release, output, prefix = '/usr/local', extra = []) {
+function runRenderer(release, output, prefix = '/opt/notty', extra = []) {
   return spawnSync(process.execPath, [
     renderer,
     '--prefix',
@@ -209,7 +209,7 @@ test('renderer emits the exact prefix-specific deployment inventory', (t) => {
   );
 });
 
-test('renderer preserves the default /usr/local layout', (t) => {
+test('renderer preserves the default /opt/notty layout', (t) => {
   const root = makeRoot();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const release = createReleaseFixture(root);
@@ -220,19 +220,19 @@ test('renderer preserves the default /usr/local layout', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(
     fs.readFileSync(path.join(output, 'deploy/host/nosh-guard'), 'utf8'),
-    /exec \/usr\/local\/lib\/notty\/nosh-guard\/current\/payload\/runtime\/node/,
+    /exec \/opt\/notty\/lib\/notty\/nosh-guard\/current\/payload\/runtime\/node/,
   );
   assert.match(
     fs.readFileSync(path.join(output, 'deploy/host/nosh-guard'), 'utf8'),
-    /\/usr\/local\/lib\/notty\/nosh-guard\/current\/payload\/bin\/nosh-guard/,
+    /\/opt\/notty\/lib\/notty\/nosh-guard\/current\/payload\/bin\/nosh-guard/,
   );
   assert.match(
     fs.readFileSync(path.join(output, 'deploy/systemd/nosh-guardd.service'), 'utf8'),
-    /ExecStart=\/usr\/local\/bin\/nosh-guardd/,
+    /ExecStart=\/opt\/notty\/bin\/nosh-guardd/,
   );
   assert.match(
     fs.readFileSync(path.join(output, 'deploy/systemd/nosh-guard-bpffs.service'), 'utf8'),
-    /ExecStart=\/usr\/local\/libexec\/nosh-guard\/ensure-nosh-guard-bpffs/,
+    /ExecStart=\/opt\/notty\/libexec\/nosh-guard\/ensure-nosh-guard-bpffs/,
   );
 });
 

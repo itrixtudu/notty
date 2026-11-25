@@ -4,10 +4,14 @@ Notty is licensed under the 0BSD license except where a component identifies
 different terms. This file records third-party material vendored in the source
 tree; it is not a substitute for an artifact-specific dependency inventory.
 
-## Durdraw 0.29.0
+## Optional Durdraw dependency
 
-Notty vendors Durdraw under [`ansi/dd/`](ansi/dd/) for terminal art viewing and
-editing.
+Durdraw is no longer vendored in the source tree or installed in the base image.
+The optional `docker/Dockerfile.nosh-durdraw` profile installs the published 0.30.1 wheel
+in a dedicated virtual environment, pinned by hash in
+`config/nosh-durdraw-requirements.txt`. Its distribution includes its own license
+and notices. The following attribution records the previously vendored 0.29.0
+release; retain it for historical provenance.
 
 - Upstream project: <https://github.com/cmang/durdraw>
 - Upstream version: 0.29.0
@@ -24,8 +28,7 @@ eyooooo, and HK as contributors. Its bundled ANSI and ASCII art credits
 Durdraw's BSD Daemon attribution is:
 "The BSD Daemon is Copyright 1988 by Marshall Kirk McKusick."
 
-The complete Durdraw license follows and is also retained at
-[`ansi/dd/LICENSE`](ansi/dd/LICENSE):
+The previously vendored Durdraw license follows:
 
 ```text
 BSD 3-Clause License

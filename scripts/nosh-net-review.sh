@@ -7,6 +7,8 @@ MODE=${1:-help}
 WORKDIR=$PWD
 WORKLOAD=dev
 WORKLOAD_EXPLICIT=false
+ROLE=workload
+ROLE_EXPLICIT=false
 REVISION=''
 SESSION=''
 DIGEST=''
@@ -18,7 +20,6 @@ STATE_ROOT=${NOSH_PROFILE_REVIEW_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/stat
 CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 APPLY_CONFIG=${NOSH_POLICY_APPLY_CONFIG:-$CONFIG_HOME/nosh/policy-apply.json}
 TOOLING=${NOSH_POLICY_TOOLING_IMAGE:-}
-UI_IMAGE=${NOSH_POLICY_REVIEW_UI_IMAGE:-}
 APPLY_DIR=''
 IMAGE=''
 RESULT_JSON=''
@@ -28,7 +29,7 @@ die() { printf 'nosh net %s: %s\n' "$MODE" "$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
 Usage:
-  nosh net review [--workload dev|run] [--revision LEARN_ID] [--workdir DIR]
+  nosh net review [--workload dev|run] [--role workload|service] [--revision LEARN_ID] [--workdir DIR]
                   [--expected-image sha256:ID]
                   [--sbom-source FILE --sbom-image FILE]
   nosh net apply --review SESSION --decision-digest SHA256 [--yes] [--result-json FILE]
@@ -42,7 +43,7 @@ Inventories are generated offline inside the local policy tooling image.
 Apply verifies, snapshots, projects, approves, grants and activates a saved IP
 policy for future guarded runs. It does not change already-running containers.
 
-First-time setup: run nosh init --step signing as your normal host user.
+First-time setup: run nosh setup → Project → Settings → Prepare signing as your normal host user.
 
 One-time signing configuration: ~/.config/nosh/policy-apply.json, mode 0600
 (or NOSH_POLICY_APPLY_CONFIG). Example:
@@ -63,10 +64,11 @@ while (($#)); do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --yes) YES=true; shift ;;
-    --workload|--revision|--workdir|--review|--decision-digest|--sbom-source|--sbom-image|--image|--result-json|--expected-image)
+    --workload|--role|--revision|--workdir|--review|--decision-digest|--sbom-source|--sbom-image|--image|--result-json|--expected-image)
       [[ -n "${2:-}" ]] || die "$1 requires a value"
       case "$1" in
         --workload) WORKLOAD=$2; WORKLOAD_EXPLICIT=true ;;
+        --role) ROLE=$2; ROLE_EXPLICIT=true ;;
         --revision) REVISION=$2 ;;
         --workdir) WORKDIR=$2 ;;
         --review) SESSION=$2 ;;
@@ -82,11 +84,16 @@ while (($#)); do
   esac
 done
 case "$WORKLOAD" in dev|run) ;; *) die 'invalid workload' ;; esac
+case "$ROLE" in workload|service) ;; *) die 'invalid service-pair role' ;; esac
+if [[ "$ROLE_EXPLICIT" == true && "$MODE" != review && "$MODE" != prepare && "$MODE" != apply ]]; then
+  die '--role is supported by review, prepare, and apply'
+fi
 if [[ -n "$EXPECTED_IMAGE" ]]; then
   [[ "$MODE" == review || "$MODE" == prepare ]] || die '--expected-image is only supported by review or prepare'
   [[ "$EXPECTED_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]] || die 'invalid expected image ID'
 fi
 WORKLOAD_SUFFIX="-$WORKLOAD"
+[[ "$ROLE" != service ]] || WORKLOAD_SUFFIX+="-service"
 for required in "$DOCKER" jq realpath sha256sum; do command -v "$required" >/dev/null || die "missing command: $required"; done
 private_file() {
   [[ -f "$1" && ! -L "$1" && $(stat -c '%u:%a:%h' -- "$1") == "$(id -u):600:1" ]] || die "expected a caller-owned mode 0600 regular file: $1"
@@ -98,7 +105,6 @@ IMAGE_CONFIG=${NOSH_PROFILE_REVIEW_IMAGE_CONFIG:-$CONFIG_HOME/nosh/policy-review
 if [[ -e "$IMAGE_CONFIG" ]]; then
   private_file "$IMAGE_CONFIG"
   [[ -n "$TOOLING" ]] || TOOLING=$(sed -n 's/^NOSH_POLICY_TOOLING_IMAGE=//p' "$IMAGE_CONFIG")
-  [[ -n "$UI_IMAGE" ]] || UI_IMAGE=$(sed -n 's/^NOSH_POLICY_REVIEW_UI_IMAGE=//p' "$IMAGE_CONFIG")
 fi
 verify_tooling() {
   [[ "$TOOLING" =~ ^sha256:[a-f0-9]{64}$ ]] || die 'configure NOSH_POLICY_TOOLING_IMAGE with an exact local image ID (see profile-build-and-review.sh --help)'
@@ -315,6 +321,10 @@ if [[ "$MODE" == review || "$MODE" == prepare ]]; then
   candidate="$mirror/review-candidates/$key/$REVISION"
   [[ -d "$candidate" ]] || die 'this revision has no review export; run nosh net learn using the updated launcher'
   bind_path "$candidate"
+  candidate_role=$(jq -r '.spec.launch.config.roleBinding.role // ""' "$candidate/egress-profile.json")
+  if [[ -n "$candidate_role" || "$ROLE_EXPLICIT" == true ]]; then
+    [[ "$candidate_role" == "$ROLE" ]] || die 'learned candidate belongs to another service-pair role'
+  fi
   [[ -z "$EXPECTED_IMAGE" || $(jq -er '.spec.target.imageDigest' "$candidate/egress-profile.json") == "$EXPECTED_IMAGE" ]] || die 'recording belongs to a different image; refresh policy selection'
   resolve_tooling
   if [[ -z "$SBOM_SOURCE$SBOM_IMAGE" ]]; then
@@ -323,17 +333,12 @@ if [[ "$MODE" == review || "$MODE" == prepare ]]; then
     result=0; collect_inventories "$image_id" || result=$?
     [[ $result == 0 || ( "$MODE" == review && $result == 2 ) ]] || exit "$result"
   fi
-  # Resolve collection prerequisites before spending time rebuilding the UI.
-  if [[ -z "$UI_IMAGE" ]]; then
-    "$DOCKER" build --pull=false -f "$REPO/policy-review/Dockerfile" -t nosh-policy-review:managed "$REPO/policy-review" >&2
-    UI_IMAGE=$("$DOCKER" image inspect --format '{{.Id}}' nosh-policy-review:managed)
-  fi
   args=(--runtime-candidate "$candidate")
   [[ "$MODE" != prepare ]] || args+=(--prepare-only)
   if [[ -n "$SBOM_SOURCE" ]]; then args+=(--sbom-source "$SBOM_SOURCE"); fi
   if [[ -n "$SBOM_IMAGE" ]]; then args+=(--sbom-image "$SBOM_IMAGE"); fi
   [[ -n "$SBOM_SOURCE" && -n "$SBOM_IMAGE" ]] || args+=(--allow-missing-sbom)
-  exec env NOSH_POLICY_TOOLING_IMAGE="$TOOLING" NOSH_POLICY_REVIEW_UI_IMAGE="$UI_IMAGE" \
+  exec env NOSH_POLICY_TOOLING_IMAGE="$TOOLING" \
     NOSH_PROFILE_REVIEW_WORKDIR="$WORKDIR" "$REPO/scripts/profile-build-and-review.sh" "${args[@]}"
 fi
 
@@ -385,12 +390,17 @@ verify_tooling
 candidate=$(jq -er '.runtimeCandidate' "$metadata")
 WORKDIR=$(jq -er '.workdir' "$metadata")
 learned_workload=$(jq -r '.spec.launch.config.workload' "$candidate/egress-profile.json")
+learned_role=$(jq -r '.spec.launch.config.roleBinding.role // ""' "$candidate/egress-profile.json")
+case "$learned_role" in ''|workload|service) ;; *) die 'invalid learned service-pair role' ;; esac
+[[ "$ROLE_EXPLICIT" != true || "$ROLE" == "$learned_role" ]] || die 'review belongs to another service-pair role'
+role_arguments=()
+[[ -z "$learned_role" ]] || role_arguments=(--role "$learned_role")
 [[ "$WORKLOAD_EXPLICIT" != true || "$WORKLOAD" == "$learned_workload" ]] || die 'review belongs to another workload'
 WORKLOAD=$learned_workload
 case "$WORKLOAD" in dev|run) ;; *) die 'invalid learned workload' ;; esac
 bind_path "$candidate"
 bind_path "$WORKDIR"
-[[ -f "$APPLY_CONFIG" ]] || die "signing configuration is missing: $APPLY_CONFIG; use nosh init --step signing for first-time setup, or nosh net apply --help for existing trust"
+[[ -f "$APPLY_CONFIG" ]] || die "signing configuration is missing: $APPLY_CONFIG; use nosh setup → Project → Settings → Prepare signing for first-time setup, or nosh net apply --help for existing trust"
 private_file "$APPLY_CONFIG"
 jq -e '.schemaVersion == 1 and ([.reviewPrivateKey,.reviewPublicKey,.deploymentPrivateKey,.reviewAudience,.deploymentAudience] | all(type == "string" and length > 0))' "$APPLY_CONFIG" >/dev/null || die 'invalid signing configuration; use nosh net apply --help'
 review_key=$(jq -er '.reviewPrivateKey' "$APPLY_CONFIG")
@@ -425,15 +435,20 @@ policy_run "$TOOLING" /app/scripts/nosh-guard.mjs policy project --bundle /polic
   --decisions /policy-io/decisions.json --target guard-ebpf --context /policy-io/target-context.json \
   --output /policy-io/projected > "$APPLY_DIR/project-result.json" || die "projection is blocked; inspect $APPLY_DIR/project-result.json and $APPLY_DIR/projected"
 jq -e '.activationEligible == true' "$APPLY_DIR/project-result.json" >/dev/null || die 'projection is not activation eligible'
-# Resolve the installed, reviewed privileged helper; never elevate repository JS.
-guard=${NOSH_GUARD_PRIVILEGED_BIN:-}
-if [[ -z "$guard" && -f "$CONFIG_HOME/nosh/paths.conf" ]]; then
-  private_file "$CONFIG_HOME/nosh/paths.conf"
-  guard=$(sed -n 's/^NOSH_GUARD_PRIVILEGED_BIN=//p' "$CONFIG_HOME/nosh/paths.conf")
+# Use the same installed-helper boundary as Setup runtime launches. The
+# checker validates root ownership, protected ancestors and daemon readiness;
+# an executable checkout path or user-controlled environment is insufficient.
+guard_check_status=0
+guard_status=$(bash "$REPO/scripts/install-nosh-launchers.sh" --check-json) || guard_check_status=$?
+((guard_check_status <= 1)) || die 'Guard installation status could not be verified'
+guard=$(printf '%s' "$guard_status" | jq -er '
+  select(.guardReady == true) | .guardPrefix | select(type == "string" and startswith("/")) | . + "/bin/nosh-guard"
+') || die 'install/start the protected Guard with nosh install before activating policy'
+if [[ -n "${NOSH_GUARD_PRIVILEGED_BIN:-}" && "$NOSH_GUARD_PRIVILEGED_BIN" != "$guard" ]]; then
+  die 'privileged Guard override differs from the verified installed helper'
 fi
-[[ -n "$guard" && -x "$guard" ]] || die 'configure the installed privileged Guard with setup-nosh.sh'
 privileged() { if [[ $EUID == 0 ]]; then "$guard" "$@"; else sudo -- "$guard" "$@"; fi; }
-privileged ebpf status --workload "$WORKLOAD" --workdir "$WORKDIR" --json > "$APPLY_DIR/status.json"
+privileged ebpf status --workload "$WORKLOAD" "${role_arguments[@]}" --workdir "$WORKDIR" --json > "$APPLY_DIR/status.json"
 leaf=$(jq -er '.leafBundleDigest' "$APPLY_DIR/project-result.json")
 active_leaf=$(jq -r '.activation.leafBundleDigest // ""' "$APPLY_DIR/status.json")
 active_decisions=$(jq -r '.activation.decisionSetDigest // ""' "$APPLY_DIR/status.json")
@@ -455,7 +470,7 @@ if [[ "$DIGEST" != "$active_decisions" ]]; then
     --key /run/review-private.pem --confirmation "$confirmation" --output /policy-io/approval > "$APPLY_DIR/approval-result.json"
   install -m 0600 -- "$review_public" "$APPLY_DIR/review-public.pem"
   # Read replay state just before minting; a concurrent activation fails closed.
-  privileged ebpf status --workload "$WORKLOAD" --workdir "$WORKDIR" --json > "$APPLY_DIR/status.json"
+  privileged ebpf status --workload "$WORKLOAD" "${role_arguments[@]}" --workdir "$WORKDIR" --json > "$APPLY_DIR/status.json"
   active_grants=$(jq -er '.activeGrantSetDigest' "$APPLY_DIR/status.json")
   policy_run --mount "type=bind,src=$deploy_key,dst=/run/deployment-private.pem,readonly" "$TOOLING" \
     /app/scripts/nosh-guard.mjs deployment grant --policy /policy-io/projected \
@@ -468,13 +483,13 @@ if [[ "$DIGEST" != "$active_decisions" ]]; then
   install -m 0600 -- "$APPLY_DIR/approval/approval-envelope.dsse.json" "$APPLY_DIR/activation/approval-envelope.dsse.json"
   install -m 0600 -- "$APPLY_DIR/deployment/deployment-grant.dsse.json" "$APPLY_DIR/activation/deployment-grant.dsse.json"
   revision=$(jq -er '.session.revision' "$APPLY_DIR/snapshot.json")
-  privileged ebpf activate --workload "$WORKLOAD" --bundle "$APPLY_DIR/activation" --target-context "$APPLY_DIR/target-context.json" \
+  privileged ebpf activate --workload "$WORKLOAD" "${role_arguments[@]}" --bundle "$APPLY_DIR/activation" --target-context "$APPLY_DIR/target-context.json" \
     --learn-revision "$revision" --workdir "$WORKDIR" > "$APPLY_DIR/activation-result.json"
 else
   printf '%s\n' 'This exact policy is already applied; no new grant was issued.'
   leaf=$active_leaf
 fi
-privileged ebpf status --workload "$WORKLOAD" --workdir "$WORKDIR" --json > "$APPLY_DIR/final-status.json"
+privileged ebpf status --workload "$WORKLOAD" "${role_arguments[@]}" --workdir "$WORKDIR" --json > "$APPLY_DIR/final-status.json"
 [[ $(jq -r '.activation.leafBundleDigest' "$APPLY_DIR/final-status.json") == "$leaf" && $(jq -r '.activation.decisionSetDigest' "$APPLY_DIR/final-status.json") == "$DIGEST" ]] || die 'active policy changed; check nosh net status'
 jq --arg digest "$DIGEST" --arg artifacts "$APPLY_DIR" '.activation + {decisionDigest:$digest, artifacts:$artifacts}' "$APPLY_DIR/final-status.json" > "$SESSION/decisions/.applied.$$.tmp"
 chmod 0600 -- "$SESSION/decisions/.applied.$$.tmp"
@@ -493,10 +508,20 @@ if [[ -n "$RESULT_JSON" ]]; then
   fi
   rm -- "$result_temporary"
 fi
-printf 'Applied for future guarded runs. Existing containers are unchanged.\nLaunch: '
-if [[ $EUID != 0 ]]; then printf 'sudo -- '; fi
-printf '%q ' "$guard" net enforce --workdir "$WORKDIR" --workload "$WORKLOAD" --revision "$(jq -r '.session.revision' "$APPLY_DIR/snapshot.json")"
+printf 'Applied for future guarded runs. Existing containers are unchanged.\n'
+if [[ "$learned_role" == service ]]; then
+  printf 'Apply the workload role too, then start the paired workload from Nosh setup.\n'
+else
+  [[ "$learned_role" != workload ]] || printf 'The matching service role must also be activated.\n'
+  printf 'Launch: '
+  if [[ $EUID != 0 ]]; then printf 'sudo -- '; fi
+  printf '%q ' "$guard" net enforce --workdir "$WORKDIR" --workload "$WORKLOAD" --revision "$(jq -r '.session.revision' "$APPLY_DIR/snapshot.json")"
+fi
 printf '\nCheck: '
 if [[ $EUID != 0 ]]; then printf 'sudo -- '; fi
-printf '%q ' "$guard" net status --workdir "$WORKDIR" --workload "$WORKLOAD"
+if [[ -n "$learned_role" ]]; then
+  printf '%q ' "$guard" ebpf status --workdir "$WORKDIR" --workload "$WORKLOAD" --role "$learned_role"
+else
+  printf '%q ' "$guard" net status --workdir "$WORKDIR" --workload "$WORKLOAD"
+fi
 printf '\n'

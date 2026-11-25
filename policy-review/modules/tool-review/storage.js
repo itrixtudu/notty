@@ -1,3 +1,4 @@
+import { reviewEnvironment, setupReviewContext } from '../setup/reviewContext.js';
 import { canonicalJson, validateEnvironment } from './environment.js';
 import fs, { constants } from 'node:fs/promises';
 import path from 'node:path';
@@ -14,7 +15,7 @@ const text = value => typeof value === 'string' && value.length <= 16384;
 const natural = value => Number.isSafeInteger(value) && value >= 0;
 
 export async function readSession() {
-    const filename = process.env.NOTTY_TOOL_REVIEW_SESSION_FILE;
+    const filename = reviewEnvironment().NOTTY_TOOL_REVIEW_SESSION_FILE;
     if (!filename) throw new Error('Open this page with audit-codex-tools.py --review-ui REPORT_DIR.');
     const session = await readPrivateJson(filename);
     if (session.kind !== 'NoshToolReviewSession' || session.schemaVersion !== 1
@@ -24,6 +25,9 @@ export async function readSession() {
 }
 
 export function authorize(request, session) {
+    if (setupReviewContext()) return setupReviewContext().kind === 'tools'
+        && `http://${request.headers.host}` === setupReviewContext().origin
+        && request.headers['x-nosh-setup-authenticated'] === '1';
     const expected = Buffer.from(`Bearer ${session.token}`);
     const received = Buffer.from(String(request.headers.authorization || ''));
     return received.length === expected.length && crypto.timingSafeEqual(received, expected)
@@ -33,7 +37,7 @@ export function authorize(request, session) {
 }
 
 export async function loadSnapshot(session) {
-    const directory = process.env.NOTTY_TOOL_REVIEW_INPUT_DIR;
+    const directory = reviewEnvironment().NOTTY_TOOL_REVIEW_INPUT_DIR;
     if (!directory || !path.isAbsolute(directory)) throw new Error('Audit inputs are unavailable.');
     const inputs = {};
     const hashes = [];
@@ -118,7 +122,7 @@ export async function loadSnapshot(session) {
 }
 
 function outputDirectory() {
-    const directory = process.env.NOTTY_TOOL_REVIEW_OUTPUT_DIR;
+    const directory = reviewEnvironment().NOTTY_TOOL_REVIEW_OUTPUT_DIR;
     if (!directory || !path.isAbsolute(directory)) throw new Error('Review output is unavailable.');
     return directory;
 }

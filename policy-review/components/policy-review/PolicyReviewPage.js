@@ -16,6 +16,7 @@ import {
 } from '../../modules/policy-review/semanticGraph';
 import { fetchPolicyReviewRuntimeAttestation } from '../../modules/policy-review/runtimeAttestation';
 import { resolveAllowProposalSelection } from '../../modules/policy-review/proposalDerivation';
+import { networkChoiceAcceptanceConflict } from '../../modules/policy-review/networkChoice';
 import {
     findSelectedRecord,
     findSelectedRecords,
@@ -460,6 +461,7 @@ function WebAssuranceReview({ proposal }) {
 function ProposalReview({ proposal }) {
     const { state, dispatch } = usePolicyReviewStore();
     const decision = state.decisions[proposal.id];
+    const networkConflict = networkChoiceAcceptanceConflict(state.graph.proposals, state.decisions, [proposal.id]);
     return (
         <section className={styles.proposalReview}>
             <WebAssuranceReview proposal={proposal} />
@@ -471,6 +473,7 @@ function ProposalReview({ proposal }) {
                         type="button"
                         data-disposition={disposition.id}
                         aria-pressed={decision?.disposition === disposition.id}
+                        disabled={disposition.id === 'accept' && Boolean(networkConflict)}
                         onClick={() => dispatch({
                             type: 'SET_DISPOSITION',
                             proposalId: proposal.id,
@@ -481,6 +484,7 @@ function ProposalReview({ proposal }) {
                     </button>
                 ))}
             </div>
+            {networkConflict && <p role="status">Change the destination's addressing choice in Network endpoints before accepting this alternative.</p>}
             <label className={styles.rationaleField}>
                 <span>Reviewer rationale</span>
                 <textarea
@@ -542,6 +546,7 @@ function BulkProposalReview({ proposals }) {
     const [rationale, setRationale] = useState('');
     const [appliedDisposition, setAppliedDisposition] = useState(null);
     const proposalIds = proposals.map(proposal => proposal.id);
+    const networkConflict = networkChoiceAcceptanceConflict(state.graph.proposals, state.decisions, proposalIds);
     const selectedDecisions = proposalIds.map(proposalId => state.decisions[proposalId]);
     const currentDispositions = new Set(selectedDecisions.map(decision => decision?.disposition));
     const sharedDisposition = currentDispositions.size === 1
@@ -556,7 +561,7 @@ function BulkProposalReview({ proposals }) {
     )).length;
 
     const applyDisposition = disposition => {
-        if (!rationaleValid) {
+        if (!rationaleValid || (disposition === 'accept' && networkConflict)) {
             return;
         }
         dispatch({
@@ -599,13 +604,14 @@ function BulkProposalReview({ proposals }) {
                         type="button"
                         data-disposition={disposition.id}
                         aria-pressed={sharedDisposition === disposition.id}
-                        disabled={!rationaleValid}
+                        disabled={!rationaleValid || (disposition.id === 'accept' && Boolean(networkConflict))}
                         onClick={() => applyDisposition(disposition.id)}
                     >
                         {disposition.label} all
                     </button>
                 ))}
             </div>
+            {networkConflict && <p role="status">The selected proposals mix DNS and IP addressing choices. Select one mode per destination before accepting them.</p>}
             {appliedDisposition ? (
                 <p className={styles.bulkApplyStatus} role="status">
                     Applied {appliedDisposition} to {proposals.length} proposals.
@@ -890,7 +896,8 @@ function AllowSelectedTelemetry({ selections }) {
     }
 
     const rationaleValid = Boolean(rationale.trim()) && rationale.trim().length <= 4096;
-    const canApply = rationaleValid && resolution.allowProposalIds.length > 0;
+    const networkConflict = networkChoiceAcceptanceConflict(state.graph.proposals, state.decisions, resolution.allowProposalIds);
+    const canApply = rationaleValid && resolution.allowProposalIds.length > 0 && !networkConflict;
     const targetAcknowledgementCount = resolution.allowProposalIds.filter(proposalId => (
         state.graph.proposals.find(proposal => proposal.id === proposalId)
             ?.targetFeasibility.some(target => (
@@ -948,6 +955,7 @@ function AllowSelectedTelemetry({ selections }) {
                 Accept {resolution.allowProposalIds.length} linked allow proposal
                 {resolution.allowProposalIds.length === 1 ? '' : 's'}
             </button>
+            {networkConflict && <p role="status">Linked proposals include conflicting DNS and IP addressing choices. Review the destination in Network endpoints first.</p>}
             {applied ? (
                 <p className={styles.bulkApplyStatus} role="status">
                     Accepted {resolution.allowProposalIds.length} digest-bound allow proposal
@@ -1228,7 +1236,10 @@ function PolicyReviewWorkspace() {
         if (queryGraphLoadedRef.current || typeof window === 'undefined') return;
         queryGraphLoadedRef.current = true;
         const current = new URL(window.location.href);
-        const supplied = current.searchParams.get('graph');
+        const session = current.searchParams.get('session');
+        const supplied = session && /^[a-f0-9]{64}$/.test(session)
+            ? `${current.origin}/api/setup/reviews/${session}/graph`
+            : current.searchParams.get('graph');
         if (!supplied) return;
         current.searchParams.delete('graph');
         window.history.replaceState(null, '', `${current.pathname}${current.search}${current.hash}`);

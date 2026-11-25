@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
-from nosh_policy_manager import discover_reports, private_json, validate_report, validate_session
+sys.path.insert(0, str(Path(__file__).parents[1] / 'lib'))
+from nosh.policy.manager import discover_reports, private_json, validate_report, validate_session
 
 
 class PolicyManagerTest(unittest.TestCase):

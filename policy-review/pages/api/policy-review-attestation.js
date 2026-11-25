@@ -1,3 +1,4 @@
+import { withReviewContext, setupReviewContext, reviewEnvironment } from '../../modules/setup/reviewContext.js';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -29,7 +30,12 @@ const requestOrigin = request => {
     }
 };
 
-export async function readPolicyReviewRuntimeAttestation(environment = process.env) {
+export async function readPolicyReviewRuntimeAttestation(environment = reviewEnvironment()) {
+    const context = setupReviewContext();
+    if (context) {
+        if (context.kind !== 'network') throw new Error('Select a network review');
+        return { schemaVersion: 2, uiOrigin: context.origin, graphOrigin: context.origin };
+    }
     const configuredPath = String(environment.NOTTY_POLICY_REVIEW_ATTESTATION_FILE || '');
     if (!configuredPath) return null;
     if (!path.isAbsolute(configuredPath)) {
@@ -61,7 +67,7 @@ export async function readPolicyReviewRuntimeAttestation(environment = process.e
     }
 }
 
-export default async function policyReviewAttestation(request, response) {
+async function policyReviewAttestation(request, response) {
     responseHeaders(response);
     if (request.method !== 'GET') {
         response.setHeader('Allow', 'GET');
@@ -77,7 +83,7 @@ export default async function policyReviewAttestation(request, response) {
         return;
     }
     if (attestation === null) {
-        sendJson(response, 200, { schemaVersion: 1, graphOrigin: null });
+        sendJson(response, 200, { schemaVersion: 2, graphOrigin: null });
         return;
     }
     if (requestOrigin(request) !== attestation.uiOrigin) {
@@ -85,7 +91,15 @@ export default async function policyReviewAttestation(request, response) {
         return;
     }
     sendJson(response, 200, {
-        schemaVersion: 1,
+        schemaVersion: attestation.schemaVersion,
         graphOrigin: attestation.graphOrigin,
     });
+}
+
+export default async function managedReview(request, response) {
+    try { return await withReviewContext(request, () => policyReviewAttestation(request, response)); }
+    catch (error) {
+        responseHeaders(response);
+        return sendJson(response, 403, { error: error.code ? 'Review session unavailable' : error.message });
+    }
 }

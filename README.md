@@ -104,42 +104,179 @@ npm run start:sse
 npm run start:stdio
 ```
 
-Those commands are container-only. For the source layout and transport
+Package-manager commands are container-only. Docker is not required by the
+Notty MCP service itself. With Node.js and host-compatible dependencies already
+available, the standalone service can run directly:
+
+```sh
+node server.js --mode stdio
+```
+
+Direct execution gives terminal sessions the host user's filesystem and process
+access. Nosh or another isolated environment is recommended. HTTP/SSE direct
+launches additionally need deliberate bind-address and authentication settings;
+see [SECURITY.md](SECURITY.md). Dependency installation, builds, tests, audits
+and packaging still follow this repository's container-only workflow.
+
+For the source layout and transport
 relationships, see [Interface architecture](docs/interface-architecture.md).
 
 ## Quick start
 
-The supported host workflow assumes Linux or WSL, Bash, Git, and a working
-Docker Engine with BuildKit. Build Nosh and install the user-facing launcher
-links:
+The recommended Nosh workflow assumes Linux or WSL, Bash, Git, and a working
+Docker Engine with BuildKit. Docker is required for this workflow, rather than
+for standalone Notty MCP runtime. Install Guard and the user-facing launchers,
+then configure and build the project environment:
 
 ```sh
 cd /path/to/notty
-./scripts/build-nosh.sh
-./scripts/setup-nosh.sh
+./scripts/nosh.sh install
+nosh
 ```
 
-Use `nosh config` for browser-based repository profiles, copyable host setup
-commands, and portable CI build-capture settings. See
-[repository setup profiles](docs/nosh-repository-config.md).
+`nosh install` reports optional Rootless BuildKit and QEMU prerequisites before
+making changes. It offers manual setup instructions; missing optional tools do
+not block core installation. `--workdir PATH` selects the project to inspect.
+Dockerfile header metadata can declare project requirements:
 
-`setup-nosh.sh` creates launch links under `~/.local/bin` by default but does
+```dockerfile
+# nosh-image: {"version":1,"features":[],"hostRequirements":["rootless-buildkit"]}
+```
+
+Supported host requirements are `rootless-buildkit` and `qemu`. Setup preserves
+these declarations when editing features. Docker Buildx does not replace the
+standalone host `buildkitd` and `buildctl` commands. No dependencies or host
+settings are changed by this review. Dry runs and unattended runs print manual
+instructions without prompting; `--yes` does not opt into optional tools.
+Guard-only maintenance skips this review. Live readiness still needs
+`nosh image doctor` in the project, and QEMU preparation remains explicit.
+
+The review groups requirements by what they enable: **Core Nosh installation**,
+**Shared image-build isolation**, **Rootless image builds**, **QEMU**,
+**Image import**, and **Bash shell integration**. QEMU reports VM workspace-sharing readiness separately from
+prepared image-build readiness. Optional network support (`slirp4netns`) belongs
+to rootless builds; optional OCI import (`skopeo`) belongs to image import.
+
+Accepting **Show suggested packages and manual setup steps** prints copyable
+commands for the missing tools. On Ubuntu/Debian, Nosh checks the proposed APT
+transaction using cached package lists, without downloads or package changes.
+Conflicts, removals, or Docker package-family changes suppress the installation
+command and produce a diagnostic instead. Standalone BuildKit has a separate
+versioned, checksummed binary recipe; it installs only `buildkitd` and `buildctl`.
+See [grouped host requirements](docs/nosh-image-build.md#suggested-host-packages)
+for examples and the remaining host settings.
+
+Install configures a marked Bash PATH entry for new terminals and prints the
+command to update the current terminal. Its final setup command includes the
+project directory explicitly.
+
+Install also offers system-wide Bash completion at `/etc/bash_completion.d/nosh`
+(default: No). Use `nosh install --bash-completion` to select it explicitly, or
+`--no-bash-completion` to skip the prompt. Unattended installs skip completion
+unless selected; `--yes` only accepts the existing session-protection default.
+Preview with `nosh install --bash-completion --dry-run`.
+
+The root-owned completion copy records the Nosh version, full Git commit hash,
+source directory, tracked-change status, and completion SHA-256 checksum.
+Packaged builds retain their source metadata without requiring Git on the host.
+Updates display both source hashes, identical installs do nothing, and foreign,
+modified, package-owned, or symlinked files are preserved. Missing Git/source
+metadata or the optional `bash-completion` loader leaves this step pending;
+provide the reported dependency and retry. The loader must be enabled in your
+Bash startup configuration. To load the installed copy immediately, run:
+
+```sh
+source /etc/bash_completion.d/nosh
+```
+
+Guard-only installation excludes completion. Full host uninstall removes only
+verified completion belonging to that source; user-only uninstall and prepared
+reinstalls preserve the shared file and its original version tag. Run
+`nosh install --bash-completion` after a prepared reinstall to update that copy.
+
+Use `nosh reinstall --dry-run` to inspect a fresh standalone reinstall from the
+selected checkout. `nosh reinstall --workdir /absolute/path/to/project` prepares
+replacement core images and Guard before uninstalling, removes all verified
+Nosh containers across projects, and resets Nosh state plus the selected
+workspace's generated configuration. It preserves Codex sessions and session
+protection, host agent profiles, source, Dockerfiles, unknown workspace files,
+other workspaces' files, and the tool cache. The command authorizes that cleanup
+without a routine confirmation prompt. Run it from a normal host terminal outside
+Nosh, then run `nosh setup` for the selected project. Interrupted runs resume with
+`nosh reinstall --resume RUN_ID`; see
+[fresh reinstall and recovery](docs/nosh-refresh.md#fresh-standalone-reinstall).
+
+For development testing, `./reset.sh --dry-run` previews an installation reset;
+`./reset.sh` applies it directly and handles routine permission repairs. It removes
+the selected Nosh runtimes and installation while preserving the entire project `.nosh` directory,
+Dockerfiles, and source. Other projects sharing the installation are listed with
+an explanation and require confirmation before any changes. Run reset from a
+normal host terminal outside Nosh. See [installation reset testing](docs/nosh-refresh.md#development-installation-reset).
+
+Use `nosh install` to prepare bundled images, Guard, and launcher symlinks, primarily
+from a development checkout. Use the localhost-only `nosh setup` web workspace for project DEV/BUILD/RUN image
+configuration. After **Create and build**, choose **Start DEV**, or run `nosh`
+in that project directory. Both use the saved DEV image, command, mode, and
+selected agent state. See the [setup guide](docs/nosh-setup.md).
+
+Setup stores project configuration in `.nosh/setup.json`.
+To set your personal startup command across projects, open `nosh setup` → **Settings**.
+The host setting lives in `~/.config/nosh/defaults.json` and respects
+`XDG_CONFIG_HOME`. Project DEV commands override it; `nosh --shell` opens Bash
+for one session.
+BUILD can also export a project Dockerfile as an OCI or Docker archive using
+Rootless BuildKit or disposable QEMU. See
+[project container image outputs](docs/nosh-image-build.md) for host policy,
+prerequisites, and the separate import action.
+Host settings, audit controls, portable settings, and CI are available in Setup;
+see [repository settings](docs/nosh-repository-config.md).
+
+Guard and persistent-QEMU runs keep a host-witnessed, signed project activity
+ledger. Use Setup's **Audit logs** panel, `sudo nosh audit …` for Guard, or
+`nosh --qemu audit …` for QEMU to inspect conversation, Collab,
+terminal, tool, and available network evidence. The trust boundary and
+heuristic-redaction and source-capture limits are documented in
+[Nosh Guard](docs/nosh-guard.md#canonical-project-activity-ledger).
+
+`install-nosh-launchers.sh` creates launch links under `~/.local/bin` by default but does
 not edit shell startup files. Ensure that directory is on `PATH`, or invoke
 `/path/to/notty/scripts/nosh.sh` directly.
 
-The initialization wizard (`nosh init`, advanced step 2, or `nosh init --step setup`)
-uses a host-side Python TUI by default, configures the current workspace, and stops after policy application; use
-`nosh start` to start or attach afterward. See the [initialization guide](init.md).
-Use `nosh init --classic` for the original guided prompts. The TUI uses an
-isolated, hash-pinned Python virtual environment and never installs Node packages
-on the host. Press `s` in the TUI to review and save portable setup selections
-and immutable network/tool policy references as `.nosh/project.json`; host paths,
-evidence, keys, and activation state remain local. The [initialization guide](init.md)
-describes the manifest boundary.
+Setup uses an isolated, hash-pinned Python virtual environment and never installs
+Node packages on the host. Project choices are saved in `.nosh/setup.json`;
+credentials, evidence, signing keys, and activation state remain local. The
+[initialization guide](init.md) covers the older wizard and its separate manifest.
+
+Codex uses the host `.codex` directory directly, mounted read/write. History,
+indexes, credentials, and settings have one location; Nosh creates no separate
+Codex state copy or configuration baseline. The optional host
+[BPF session monitor](bpf/nosh_sessions/README.md) applies append-only flags to
+session files asynchronously. If its health is unavailable or degraded, launch
+warns and continues. Recreate older containers to use this mount layout; preserve
+any old container-only history before removing its former state directory.
+
+Use `nosh sync user@host` to pull Codex sessions, or `nosh sync --push user@host`
+to push them. Both show the transfer details and require confirmation before
+connecting. `--dry-run` previews the transfer. See [session sync](docs/codex-session-sync.md)
+for custom profile paths and backup behavior.
+
+Use `nosh refresh installation` to review workspace artifacts and reinstall Nosh while retaining
+settings, Codex history, credentials, evidence, and VM disks. It prepares replacements
+before removal and asks before deleting each container's writable layer.
+`nosh refresh installation --project-only` resets this workspace's setup and active policy bindings
+without reinstalling software; `--dry-run` previews either mode without changes.
+See [refresh and recovery](docs/nosh-refresh.md) for package inputs and interrupted runs.
 
 Use `nosh uninstall` for a two-phase removal that cleans verified user setup
 before separately offering Guard removal. Configuration and evidence are
-preserved unless purge options are explicit. A Docker-only, kernel-qualified
+preserved unless purge options are explicit. `nosh uninstall --force-full`
+removes user setup and Guard, all `nosh` and `notty` directories under
+`~/.config`, `~/.local`, `~/.local/share`, `~/.local/state`, and `~/.cache`,
+as well as the configured XDG config/data/state/cache locations. It also removes
+`/opt/notty`, `/etc/nosh-guard`, and `/var/lib/nosh-guard`, including saved Codex
+baselines, policies, signing state, and evidence. It accepts uninstall confirmations
+(sudo may still require authentication). Host agent profiles such as `~/.codex`,
+repository `.nosh` files, and Docker data are retained. Add `--dry-run` to preview it. A Docker-only, kernel-qualified
 Ubuntu 24.04 amd64 `.deb` build is documented in the
 [Debian package guide](docs/nosh-debian-package.md).
 It offers an optional Bubble Bai Codex pet installation after configuring launchers.
@@ -153,12 +290,12 @@ or voice integrations as contained or fully monitored by that profile.
 To install it separately from this checkout:
 
 ```sh
-sh bubble-bai-codex/install.sh
+sh pets/bubble-bai/install.sh
 ```
 
 This installs as the current user, without sudo, into
 `${CODEX_HOME:-$HOME/.codex}/pets/bubble-bai/`. See the
-[Bubble Bai guide](bubble-bai-codex/README.md) for activation instructions.
+[Bubble Bai guide](pets/bubble-bai/README.md) for activation instructions.
 
 Then launch Notty for a project. Publishing only to host loopback is
 intentional:
@@ -194,9 +331,28 @@ public origins. `--no-otp-auth` cannot be combined with `--no-otp` and is not
 available in Guard mode. Guard keeps its mTLS gateway and starts each runner
 with OTP enforcement enabled.
 
-OAuth and consumed-OTP state is stored at
-`${XDG_STATE_HOME:-$HOME/.local/state}/notty/auth/<workspace-id>/auth.sqlite3`
-and mounted independently of container lifetime. `nosh auth reset`, run from
+Use [`nosh detail`](docs/nosh-detail.md) to display verified Notty/Collab service
+identities, endpoints, and credential status. It never reveals stored credentials.
+Use `--name CONTAINER` for a custom container or `--json` for structured output.
+Use `nosh auth basic rotate` for a new HTTP password or `nosh auth otp` for a new
+single-use spawn OTP. These operator commands show newly issued secrets once.
+
+Selected services run in a trusted companion container with separate process,
+filesystem, and network namespaces. Workload commands and agent terminals stay
+in the workload container. Services exchange requests through directional Unix
+sockets; neither container receives the Docker socket. The companion requires
+the locally supplied `nosh-service:latest` image (build target `service`) with
+service ABI 1. `NOSH_SERVICE_IMAGE` selects an explicitly trusted local image;
+its immutable image ID is pinned when the pair starts. Missing images are not pulled.
+External MCP clients can use `nosh collab bridge --workdir /path/to/project`,
+including over SSH. All workload agents share one workload trust domain.
+Use `nosh auth collab issue --agent LABEL --channel lobby` to enroll a separate
+label, then `nosh collab bridge --principal UUID` with the returned identity.
+`nosh auth collab revoke --principal UUID` immediately withdraws that capability.
+
+Paired service state is stored under the private host registry at
+`${XDG_STATE_HOME:-$HOME/.local/state}/nosh/pairs/` and mounted only into the
+service container. `nosh auth reset`, run from
 the same workspace, revokes that workspace's clients, grants, tokens, and
 OTPs. After consuming a launcher OTP, `nosh auth otp` mints a fresh workspace
 OTP and prints it once without enabling HTTP minting. Dashboard reads show OTP
@@ -250,15 +406,21 @@ alias noshd='nosh --docker'
 ```
 
 Checkout launchers live in `scripts/`. Refresh an existing installed link with
-`./scripts/setup-nosh.sh --replace-links`. The old `nosha`/`noshan`, `noshc`, and
+`./scripts/install-nosh-launchers.sh --replace-links`. The old `nosha`/`noshan`, `noshc`, and
 `noshn` wrappers are replaced by `nosh attach`, `nosh --image noshc`, and
 `nosh --network none`, respectively.
 
+Repository Dockerfiles live in `docker/` and use the repository root as their
+build context. For example, build the application image from the root with
+`docker build -f docker/Dockerfile -t notty .`; the Nosh build scripts select
+their Dockerfiles automatically.
+
 For ordinary Docker launches, a missing local image is built automatically when
-`Dockerfile.<image-name>` exists in the project directory or this checkout
+`Dockerfile.<image-name>` exists in the project root or its `docker/` directory,
+or in this checkout’s `docker/` directory
 (project directory takes precedence). For example, `nosh --image nosh-zig`
-builds `Dockerfile.nosh-zig`, including its local `nosh` base if needed. Image
-tags share the same Dockerfile: `nosh-zig:dev` also uses `Dockerfile.nosh-zig`.
+builds `docker/Dockerfile.nosh-zig`, including its local `nosh` base if needed. Image
+tags share the same Dockerfile: `nosh-zig:dev` also uses `docker/Dockerfile.nosh-zig`.
 When an image and matching Dockerfile both exist, interactive launches offer
 using the existing image (the default) or rebuilding it. Noninteractive launches
 reuse existing images. Without a matching Dockerfile, Docker retains its
@@ -336,16 +498,13 @@ nosh tools review --review \
   "$HOME/.local/state/nosh/codex-tool-audit/REPORT_ID"
 ```
 
-Run review on the host with Docker available. With no configured image, the
-launcher finds a compatible local `nosh-policy-review:managed` image and remembers
-its exact ID in the private `~/.config/nosh/policy-review-images.conf` used by
-network review. If the image is missing or outdated, it offers to build the UI
-in Docker and then opens this saved report. No rescan or manual image-ID export
-is needed. Use `nosh tools review --review REPORT --build-ui` to allow that build
-without a prompt. Builds may download dependencies; launching uses `--pull never`.
-An explicit `NOSH_POLICY_REVIEW_UI_IMAGE=sha256:…` override is still supported and
-is never automatically replaced.
-See [tool-review setup](policy-review/README.md#tool-activity-review).
+Run review on the host with Docker available. A missing setup image is built
+automatically. The launcher opens the saved report in the same authenticated,
+localhost-only web workspace as `nosh setup`. Set `NOSH_SETUP_UI_IMAGE` to select
+another local setup image. It verifies the image ABI and uses its exact ID with
+`--pull never`; existing images are reused and reports are not rescanned.
+See [setup prerequisites](docs/nosh-setup.md) and
+[tool-review setup](policy-review/README.md#tool-activity-review).
 
 Classify each grouped form as **Expected**, **Investigate**, or **Unreviewed**.
 Scanner suggestions start unconfirmed.
@@ -357,7 +516,7 @@ changes runtime capabilities or creates sandbox-escape allow rules.
 
 After saving the proposal, approve the container environment in the UI. Use
 `nosh tools check`, then `nosh tools apply --policy-digest …` on the host.
-`nosh init --advanced` includes tool review, check, apply, and status steps.
+Setup’s **Policy inputs → Tool history / policy** includes review, check, apply, and status actions.
 New containers automatically use the applied policy; `--tool-mode implementation`
 requires explicit approval. The policy stays read-only inside Docker in both modes.
 Codex remains an unmodified upstream executable. Activity classifications are informational;
@@ -427,8 +586,8 @@ workflows:
 
 `profile` captures build behavior and performance evidence. `net learn` forces
 a clean build, learns its network requirements, persists the private and
-portable artifacts, starts the managed Policy Review services, and prints a
-Docker-bridge `172.*` review link. Use `--no-review` for CI or capture-only
+portable artifacts, opens Policy Review in the setup workspace, and prints an
+authenticated `127.0.0.1` review link. Use `--no-review` for CI or capture-only
 runs:
 
 ```sh
@@ -469,14 +628,20 @@ a claim that every depicted backend or topology ships today.*
 The deeper repository material is intentionally separated from the quick
 start:
 
+- [Documentation index](docs/index.md) — setup, audit logging, policy guides,
+  and persistent VM data locations.
+- [Nosh setup](docs/nosh-setup.md) — experimental image-first DEV, BUILD,
+  and RUN setup with explicit unmanaged and network-policy modes.
 - [Nosh examples](EXAMPLES.md) — copyable local, agent, tmux, offline, and
   guarded workflows.
 - [Nosh Guard](docs/nosh-guard.md) — privileged installation, evidence,
   health, runtime modes, and limitations.
 - [Build profiling](docs/nosh-build-profiling.md) — BuildKit collectors,
   private/portable artifacts, and review handoff.
-- [HTTP capture contract](docs/nosh-http-capture-contract.md) — optional
-  managed HTTP observation and its trust boundary.
+- [Project container image outputs](docs/nosh-image-build.md) — rootless and QEMU
+  archive builds, host resource policy, and explicit import.
+- [HTTP capture contract](docs/nosh-http-capture-contract.md) — ordinary DEV/RUN
+  HTTP inspection, streaming keyword scans, signed audit reconciliation, and profile capture.
 - [Policy Review](docs/nosh-policy-review.md) — frozen graphs, decisions,
   projection, signing, grants, and activation eligibility.
 - [Gateway guide](docs/nosh-gateway.md) — external gateway targets and their
@@ -514,6 +679,15 @@ wrapper rather than a host package manager:
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for validation and contribution rules.
 
+The MCP client commands share connection and authentication code. Use
+`scripts/call-tool.js` for automatic Streamable HTTP/SSE selection,
+`scripts/call-tool-sse-only.js` for forced SSE or stdio, and
+`scripts/list-tools.js` to inspect HTTP or stdio tools. All HTTP clients accept
+`--token` or `MCP_BEARER_TOKEN` (falling back to `MCP_TOKEN`) and send bearer
+tokens in headers; URL query tokens are rejected. Both tool callers validate
+Collab identity when the server exposes the Collab identity tools. Arguments
+after `--` belong to the stdio child.
+
 ## Disclaimer
 
 Not my fault. Yes, I know—give me a week; I already thought of it. I still
@@ -530,8 +704,24 @@ kind to all yourselves. ^.^
 | [`lib/`](lib/) | Terminal, MCP, Copilot, Collab, Guard, and shared server logic. |
 | [`config/`](config/) | Runtime, profile, schema, and Guard configuration. |
 | [`scripts/`](scripts/) | Operational, audit, Guard, and smoke-test entrypoints. |
+| [`scripts/build/`](scripts/build/) | Image/bundle construction and profile orchestration. |
+| [`scripts/release/`](scripts/release/) | Release audit, lockfile generation, and dependency validators. |
+| [`scripts/dev/`](scripts/dev/), [`scripts/smoke/`](scripts/smoke/) | Development runners and integration checks. |
+| [`lib/nosh/`](lib/nosh/) | Importable Python setup, configuration, policy, network, image-build, and installation code. |
+| [`lib/guardd/cli/`](lib/guardd/cli/) | Guard and audit command implementations. |
+| [`lib/mcp/`](lib/mcp/) | Shared MCP client connections and call/list handling. |
+| [`docs/`](docs/index.md) | Setup, audit, policy, VM-data, and operations guides. |
 | [`policy-review/`](policy-review/) | Standalone managed review application. |
 | [`ansi/`](ansi/) | ANSI/CP437 material and vendored Durdraw. |
+
+Top-level script paths remain executable forwarding entrypoints. `nosh.orig.sh`
+forwards to `nosh.sh`, and `multipass.sh` forwards to the maintained multi-instance
+runner. QEMU and profile-matrix harnesses remain separate.
+
+Profile wrappers freeze their shared shell and Python dependencies before
+running candidate code. Release and lock-generation validators run from the
+container image, with their inputs included in provenance and stability checks.
+Their existing lockfile validation policies remain distinct.
 
 ## Project policy
 

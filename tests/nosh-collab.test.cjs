@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const imageInspectionPath = require('./helpers/nosh-image-inspection.cjs');
 
 const appRoot = path.resolve(__dirname, '..');
 const noshPath = path.join(appRoot, 'scripts/nosh.sh');
@@ -22,7 +23,7 @@ function createFixture(t) {
   const workspace = path.join(root, 'workspace');
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(workspace, { recursive: true });
-  return { root, home, workspace };
+  return { root, home, workspace, path: imageInspectionPath(root) };
 }
 
 function runNosh(fixture, options = {}) {
@@ -41,7 +42,7 @@ function runNosh(fixture, options = {}) {
     cwd: fixture.workspace,
     encoding: 'utf8',
     env: {
-      PATH: process.env.PATH,
+      PATH: fixture.path,
       HOME: fixture.home,
       XDG_CONFIG_HOME: path.join(fixture.home, '.config'),
       ...(options.env || {}),
@@ -125,7 +126,7 @@ test('Nosh secure modes delegate dry runs to nosh-guard without requiring the bi
     assert.equal(result.dockerRun, '');
     const command = guardRun(result.output);
     assert.match(command, new RegExp(
-      `^(?:.*/)?nosh-guard run --workload dev --mode ${mode} --image nosh --name nosh-workspace-dev `
+      `^(?:.*/)?nosh-guard run --workload dev --mode ${mode} --image nosh-dev --name workspace `
         + `--workdir ${fixture.workspace} --action start(?: |$)`,
     ));
     assert.match(command, /--profile agents(?: |$)/);
@@ -143,6 +144,23 @@ test('Nosh secure modes delegate dry runs to nosh-guard without requiring the bi
     assert.match(command, /--dry-run(?: |$)/);
     assert.doesNotMatch(command, /fixed-test-otp/);
   }
+});
+
+test('native paired audit forwards distinct role profiles and the selected service image', (t) => {
+  const fixture = createFixture(t);
+  const result = runNosh(fixture, {
+    args: ['--security-mode', 'audit', '--collab', '--security-profile-dir', '/profiles/workload',
+      '--service-profile-dir', '/profiles/service'],
+    env: { NOSH_SERVICE_IMAGE: 'trusted-service:local' },
+  });
+  assert.equal(result.status, 0, result.output);
+  const command = guardRun(result.output);
+  assert.match(command, /--profile-dir \/profiles\/workload(?: |$)/);
+  assert.match(command, /--service-profile-dir \/profiles\/service(?: |$)/);
+  assert.match(command, /--service-image trusted-service:local(?: |$)/);
+  const invalid = runNosh(fixture, { args: ['--service-profile-dir=/profiles/service'] });
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.output, /requires --security-mode audit/);
 });
 
 test('Nosh rejects legacy network and publish controls in secure modes', (t) => {
@@ -306,7 +324,7 @@ test('Nosh supplies a 3600-second spawn OTP TTL with profile and host precedence
   );
 });
 
-test('Nosh mirrors the default and workspace collab config into the container', (t) => {
+test('Nosh selects the isolated Collab pair from workspace config', (t) => {
   const fixture = createFixture(t);
 
   const fromBuiltin = runNosh(fixture);
@@ -323,12 +341,8 @@ test('Nosh mirrors the default and workspace collab config into the container', 
 
   const fromWorkspace = runNosh(fixture);
   assert.equal(fromWorkspace.status, 0, fromWorkspace.output);
-  assert.match(fromWorkspace.dockerRun, /^docker run /);
-  assert.deepEqual(
-    collabAssignments(fromWorkspace.dockerRun),
-    ['NOTTY_COLLAB_ENABLED=true'],
-  );
-  assert.match(fromWorkspace.dockerRun, /NOTTY_NOSH_PROFILES=agents/);
+  assert.equal(fromWorkspace.dockerRun, '');
+  assert.match(fromWorkspace.output, /selected services: collab;.*profiles: agents/);
 });
 
 test('Nosh normalizes and propagates the host collab environment switch', (t) => {
@@ -338,7 +352,7 @@ test('Nosh normalizes and propagates the host collab environment switch', (t) =>
     env: { NOTTY_COLLAB_ENABLED: 'yes' },
   });
   assert.equal(enabled.status, 0, enabled.output);
-  assert.deepEqual(collabAssignments(enabled.dockerRun), ['NOTTY_COLLAB_ENABLED=true']);
+  assert.match(enabled.output, /selected services: collab;/);
 
   const disabled = runNosh(fixture, {
     env: { NOTTY_COLLAB_ENABLED: 'off' },
@@ -398,7 +412,7 @@ test('Nosh forwards an explicit agent permission override without inventing one'
 });
 
 test('Nosh image exposes container detection to non-interactive services', () => {
-  const dockerfile = fs.readFileSync(path.join(appRoot, 'Dockerfile.nosh'), 'utf8');
+  const dockerfile = fs.readFileSync(path.join(appRoot, 'docker/Dockerfile.nosh'), 'utf8');
   assert.match(dockerfile, /\bDOCKER_CONTAINER=1\b/);
   assert.doesNotMatch(
     dockerfile,
@@ -417,7 +431,7 @@ test('Nosh mounts Antigravity CLI state with the antigravity profile', (t) => {
 
   assert.equal(result.status, 0, result.output);
   assert.match(result.dockerRun, /NOTTY_NOSH_PROFILES=antigravity/);
-  assert.match(result.dockerRun, new RegExp(`${statePath}:${statePath}:rw`));
+  assert.ok(result.dockerRun.includes(`${statePath}:/home/notty/.gemini/antigravity-cli:rw`));
 });
 
 test('Nosh uses the last CLI collab switch and CLI wins over the host environment', (t) => {
@@ -428,7 +442,7 @@ test('Nosh uses the last CLI collab switch and CLI wins over the host environmen
     env: { NOTTY_COLLAB_ENABLED: 'false' },
   });
   assert.equal(enabled.status, 0, enabled.output);
-  assert.deepEqual(collabAssignments(enabled.dockerRun), ['NOTTY_COLLAB_ENABLED=true']);
+  assert.match(enabled.output, /selected services: collab;/);
 
   const disabled = runNosh(fixture, {
     args: ['--collab', '--no-collab'],
@@ -452,8 +466,7 @@ test('Nosh applies an explicit collab switch after profile environment values', 
     args: ['--profile', 'collab-off', '--collab'],
   });
   assert.equal(result.status, 0, result.output);
-  assert.deepEqual(collabAssignments(result.dockerRun), ['NOTTY_COLLAB_ENABLED=true']);
-  assert.match(result.dockerRun, /NOTTY_NOSH_PROFILES=collab-off,agents/);
+  assert.match(result.output, /selected services: collab;.*profiles: collab-off\\,agents/);
 });
 
 test('Nosh explicit config overrides workspace config before environment and CLI', (t) => {
@@ -482,10 +495,7 @@ test('Nosh explicit config overrides workspace config before environment and CLI
     env: { NOTTY_COLLAB_ENABLED: 'true' },
   });
   assert.equal(fromEnvironment.status, 0, fromEnvironment.output);
-  assert.deepEqual(
-    collabAssignments(fromEnvironment.dockerRun),
-    ['NOTTY_COLLAB_ENABLED=true'],
-  );
+  assert.match(fromEnvironment.output, /selected services: collab;/);
 });
 
 test('Nosh rejects invalid host collab switches before invoking Docker', (t) => {
@@ -522,7 +532,7 @@ test('Nosh help documents both collab creation switches', () => {
   assert.match(result.stdout, /--no-collab/);
   assert.match(result.stdout, /--config/);
   assert.match(result.stdout, /--profile-list\s+List available profiles and exit/);
-  assert.match(result.stdout, /--name NAME\s+Override name \(default: nosh-<workdir-basename>\)/);
+  assert.match(result.stdout, /--name NAME\s+Override name \(default: <workdir-basename>\)/);
   assert.match(result.stdout, /--security-mode MODE/);
   assert.match(result.stdout, /--security-profile-dir PATH/);
   assert.match(result.stdout, /legacy \(default\), learn, audit, or enforce/);
@@ -536,15 +546,59 @@ test('Nosh reports an invalid workdir without invoking Docker', (t) => {
   });
 
   assert.notEqual(result.status, 0);
-  assert.match(result.output, new RegExp(`nosh: invalid workdir: ${missingWorkdir}`));
+  assert.ok(result.output.includes(`Found: invalid workdir: ${missingWorkdir}`));
+  for (const heading of ['Stopped:', 'Why:', 'Next:', 'Expected:']) {
+    assert.ok(result.output.includes(heading));
+  }
   assert.equal(result.dockerRun, '');
 });
 
 test('Nosh image shell startup only invokes supported completion generators', () => {
-  const dockerfile = fs.readFileSync(path.join(appRoot, 'Dockerfile.nosh'), 'utf8');
+  const dockerfile = fs.readFileSync(path.join(appRoot, 'docker/Dockerfile.nosh'), 'utf8');
   const completionCalls = [...dockerfile.matchAll(
     /printf '%s\\n' '_nosh_source_completion ([^']+)'/g,
   )].map((match) => match[1]);
 
   assert.deepEqual(completionCalls, ['codex']);
+});
+
+
+test('container name and hostname default to the workspace basename', (t) => {
+  const fixture = createFixture(t);
+  const result = runNosh(fixture);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.dockerRun, /--name workspace --hostname workspace /);
+  const override = runNosh(fixture, { args: ['--name', 'custom'] });
+  assert.equal(override.status, 0, override.stderr);
+  assert.match(override.dockerRun, /--name custom --hostname custom /);
+});
+
+test('composed Codex home includes protected pet settings and assets, including custom homes', (t) => {
+  const fixture = createFixture(t);
+  for (const custom of [false, true]) {
+    const codexHome = path.join(fixture.home, custom ? 'custom-codex' : '.codex');
+    fs.mkdirSync(path.join(codexHome, 'pets/bubble-bai'), { recursive: true });
+    fs.writeFileSync(path.join(codexHome, 'auth.json'), '{}\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(codexHome, 'config.toml'), '[tui]\npet = "custom:bubble-bai"\n');
+    fs.writeFileSync(path.join(codexHome, 'pets/bubble-bai/pet.json'), '{}');
+    const result = runNosh(fixture, { args: custom ? ['--codex-home', codexHome] : [] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!result.dockerRun.includes(`${codexHome}:/home/notty/.codex:rw`), result.dockerRun);
+    assert.match(result.dockerRun, /\/\.local\/state\/nosh\/codex\/[a-f0-9]+\/state:\/home\/notty\/\.codex:rw/);
+    assert.ok(result.dockerRun.includes(`${codexHome}/auth.json:/home/notty/.codex/auth.json:ro`), result.dockerRun);
+    assert.ok(result.dockerRun.includes(`${codexHome}/config.toml:/home/notty/.codex/config.toml:ro`), result.dockerRun);
+    assert.ok(result.dockerRun.includes(`${codexHome}/pets:/home/notty/.codex/pets:ro`), result.dockerRun);
+    assert.ok(result.dockerRun.includes('CODEX_HOME=/home/notty/.codex'), result.dockerRun);
+  }
+});
+
+
+test('Nosh inherits the caller terminal type for creation and attachment', (t) => {
+  const fixture = createFixture(t);
+  for (const term of ['xterm-kitty', 'xterm-256color', 'screen-256color']) {
+    const result = runNosh(fixture, { env: { TERM: term } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.dockerRun.includes(`TERM=${term}`), result.dockerRun);
+    assert.match(result.stdout, new RegExp(`docker exec -it -e TERM=${term} `));
+  }
 });

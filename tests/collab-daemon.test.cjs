@@ -9,6 +9,10 @@ const path = require('node:path');
 const test = require('node:test');
 
 const appRoot = path.resolve(__dirname, '..');
+const { provision } = require('./helpers/collab-auth.cjs');
+const { createCredentialFetch, readCredentialFile } = require('../lib/collab/credentials.cjs');
+const fixtureFetches = new Map();
+const fetch = (url, options) => fixtureFetches.get(new URL(url).origin)(url, options);
 
 async function reservePort() {
   const server = net.createServer();
@@ -196,6 +200,8 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
   const fakeTmux = createFakeTmux(root);
   const port = await reservePort();
   const baseUrl = `http://127.0.0.1:${port}`;
+  const auth = provision(root, workspace, baseUrl);
+  fixtureFetches.set(baseUrl, auth.fetch);
   let output = '';
   const daemon = childProcess.spawn(process.execPath, [
     path.join(appRoot, 'collab.cjs'),
@@ -207,6 +213,7 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
     cwd: appRoot,
     env: {
       ...process.env,
+      ...auth.env,
       AGY_BIN: fakeTmux.fakeAgy,
       CLAUDE_BIN: fakeTmux.fakeClaude,
       CODEX_BIN: fakeTmux.fakeCodex,
@@ -239,9 +246,9 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
       ...args,
       '--server', baseUrl,
       '--workdir', workspace,
-    ], { cwd: appRoot, encoding: 'utf8' });
+    ], { cwd: appRoot, env: { ...process.env, ...auth.env }, encoding: 'utf8' });
 
-    const sent = runCli('send', '--agent', 'operator', '--channel', 'lobby', '--body', 'first');
+    const sent = runCli('send', '--channel', 'lobby', '--body', 'first');
     assert.equal(sent.status, 0, sent.stderr);
     assert.match(sent.stdout, /first/);
 
@@ -250,10 +257,10 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
     assert.equal(firstPage.messages[0].body, 'first');
     assert.ok(Number.isInteger(firstPage.cursor));
 
-    const second = runCli('send', '--agent', 'qa', '--channel', 'lobby', '--body', 'second');
+    const second = runCli('send', '--channel', 'lobby', '--body', 'second');
     assert.equal(second.status, 0, second.stderr);
-    assert.equal(runCli('send', '--agent', 'dev', '--channel', 'lobby', '--body', 'third').status, 0);
-    assert.equal(runCli('send', '--agent', 'coder', '--channel', 'lobby', '--body', 'fourth').status, 0);
+    assert.equal(runCli('send', '--channel', 'lobby', '--body', 'third').status, 0);
+    assert.equal(runCli('send', '--channel', 'lobby', '--body', 'fourth').status, 0);
     const delta = await fetch(
       `${baseUrl}/admin/v1/channels/lobby/messages?limit=2&cursor=${firstPage.cursor}`,
     ).then((res) => res.json());
@@ -263,7 +270,7 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
     ).then((res) => res.json());
     assert.deepEqual(nextDelta.messages.map((message) => message.body), ['fourth']);
 
-    const boundedChannelPath = path.join(workspace, 'collab', 'intragent', 'channels', 'bounded.jsonl');
+    const boundedChannelPath = path.join(auth.stateDir, 'collab', 'channels', 'bounded.jsonl');
     const largeRecord = (id, marker) => JSON.stringify({
       id,
       timestamp: new Date().toISOString(),
@@ -316,7 +323,7 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
     assert.equal(nearLimitPage.messages[0].body, nearLimitBody);
     assert.equal(nearLimitPage.cursor, fs.statSync(boundedChannelPath).size);
 
-    const exactChannelPath = path.join(workspace, 'collab', 'intragent', 'channels', 'exact-boundary.jsonl');
+    const exactChannelPath = path.join(auth.stateDir, 'collab', 'channels', 'exact-boundary.jsonl');
     const exactRecord = {
       id: 'exact-boundary',
       timestamp: new Date().toISOString(),
@@ -351,7 +358,7 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
     assert.equal(review.messages.length, 1);
     assert.match(review.messages[0].body, /fourth/);
     assert.match(runCli('channels').stdout, /review/);
-    assert.match(runCli('who', '--channel', 'lobby').stdout, /qa/);
+    assert.match(runCli('who', '--channel', 'lobby').stdout, /operator/);
 
     const mirrorFollower = childProcess.spawn(process.execPath, [
       path.join(appRoot, 'collab.cjs'),
@@ -362,7 +369,7 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
       '--to', 'qa',
       '--server', baseUrl,
       '--workdir', workspace,
-    ], { cwd: appRoot, stdio: ['ignore', 'pipe', 'pipe'] });
+    ], { cwd: appRoot, env: { ...process.env, ...auth.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let mirrorOutput = '';
     mirrorFollower.stdout.on('data', (chunk) => { mirrorOutput += chunk; });
     mirrorFollower.stderr.on('data', (chunk) => { mirrorOutput += chunk; });
@@ -372,7 +379,7 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       assert.match(mirrorOutput, /mirror:/);
-      assert.equal(runCli('send', '--agent', 'dev', '--channel', 'new-channel', '--body', 'new source').status, 0);
+      assert.equal(runCli('send', '--channel', 'new-channel', '--body', 'new source').status, 0);
       const relayed = await waitForChannelBody(baseUrl, 'audit', /new source/);
       assert.match(relayed.body, /src #new-channel/);
     } finally {
@@ -381,7 +388,7 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
 
     const rejectedFresh = runCli('send', '--fresh', '--agent', 'qa', '--body', 'discarded');
     assert.equal(rejectedFresh.status, 1);
-    assert.match(rejectedFresh.stderr, /--fresh is not valid/);
+    assert.match(rejectedFresh.stderr, /Standalone workspace state was removed/);
 
     const malformed = await fetch(`${baseUrl}/admin/v1/session`, {
       method: 'POST',
@@ -398,7 +405,7 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
       },
       body: JSON.stringify({ target: 'anything', body: 'echo unsafe', enter: true }),
     });
-    assert.equal(simpleCrossSite.status, 415);
+    assert.equal(simpleCrossSite.status, 403);
     const jsonCrossSite = await fetch(`${baseUrl}/admin/v1/session`, {
       method: 'POST',
       headers: {
@@ -419,42 +426,9 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
       '--model', agyModel,
       '--think', 'high',
     );
-    assert.equal(agyAgent.status, 0, `${agyAgent.stdout}\n${agyAgent.stderr}`);
-    const agyLaunch = readJsonLines(fakeTmux.logPath)
-      .find((args) => args.includes('new-session') && args.includes('agy-daemon'));
-    assert.ok(agyLaunch, 'missing Agy tmux new-session call');
-    assert.ok(agyLaunch.includes(`COLLAB_MCP_URL=${baseUrl}/sse`));
-    assert.ok(agyLaunch.includes('COLLAB_RUNTIME=agy'));
-    assert.ok(agyLaunch.includes(`COLLAB_MODEL=${agyModel}`));
-    const executableIndex = agyLaunch.indexOf(fakeTmux.fakeAgy);
-    assert.notEqual(executableIndex, -1);
-    assert.deepEqual(
-      agyLaunch.slice(executableIndex, executableIndex + 9),
-      [
-        fakeTmux.fakeAgy,
-        '--model', agyModel,
-        '--effort', 'high',
-        '--mode', 'accept-edits',
-        '--sandbox',
-        '--prompt-interactive',
-      ],
-    );
-    const promptIndex = agyLaunch.indexOf('--prompt-interactive');
-    const bootstrapPrompt = agyLaunch[promptIndex + 1];
-    assert.match(bootstrapPrompt, new RegExp(`${baseUrl}/sse`));
-    assert.match(bootstrapPrompt, /Your coordination channel is lobby\./);
-    assert.match(bootstrapPrompt, /Use set_nickname\(\) to set your nickname to agy-daemon/);
-    assert.match(
-      bootstrapPrompt,
-      /call set_status\("idle"\) and wait for explicit instructions or a Notty pending-work nudge/,
-    );
-    assert.match(
-      bootstrapPrompt,
-      /Do not call claim_pending\(\), read_messages\(\), or send_message\(\) during startup\./,
-    );
-    assert.match(bootstrapPrompt, /Do not poll, announce readiness, or invent work\./);
-    assert.doesNotMatch(bootstrapPrompt, /claim_pending\(\) whenever you become idle/);
-    assert.doesNotMatch(bootstrapPrompt, /report status in lobby/);
+    assert.equal(agyAgent.status, 1);
+    assert.match(agyAgent.stderr, /Agy authenticated MCP configuration is unavailable/);
+    assert.ok(!readJsonLines(fakeTmux.logPath).some(args => args.includes('new-session') && args.includes('agy-daemon')));
 
     const claudeAgent = runCli(
       'create-agent',
@@ -519,18 +493,14 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
     assert.equal(fs.statSync(catalogPath).mode & 0o777, 0o600);
     assert.equal(ollamaArgs.includes('--oss'), false);
     assert.equal(ollamaArgs.includes('launch'), false);
-    const mcpConfigIndex = ollamaArgs.indexOf(
-      `mcp_servers.notty_collab_session.url=${JSON.stringify(`${baseUrl}/mcp`)}`,
-    );
+    const mcpConfigIndex = ollamaArgs.findIndex(arg => arg.startsWith('mcp_servers.notty_collab_session='));
     assert.notEqual(mcpConfigIndex, -1);
-    assert.deepEqual(ollamaArgs.slice(mcpConfigIndex - 1, mcpConfigIndex + 7), [
-      '-c', `mcp_servers.notty_collab_session.url=${JSON.stringify(`${baseUrl}/mcp`)}`,
-      '-c', 'model_reasoning_effort="high"',
-      '--sandbox', 'workspace-write',
-      '--ask-for-approval', 'on-request',
+    assert.match(ollamaArgs[mcpConfigIndex], /--credential-file/);
+    assert.deepEqual(ollamaArgs.slice(mcpConfigIndex + 1, mcpConfigIndex + 7), [
+      '-c', 'model_reasoning_effort="high"', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request',
     ]);
     assert.match(ollamaArgs.at(-1), /You are the coder agent/);
-    assert.match(ollamaArgs.at(-1), new RegExp(`${baseUrl}/mcp`));
+    assert.match(ollamaArgs.at(-1), /authenticated MCP/);
 
     const duplicateOllama = runCli(
       'create-agent',
@@ -629,7 +599,7 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
     );
     assert.equal(resumedAgent.status, 0, `${resumedAgent.stdout}\n${resumedAgent.stderr}`);
     const managedDocument = JSON.parse(fs.readFileSync(
-      path.join(workspace, 'collab', 'intragent', 'managed_agents.json'),
+      path.join(auth.stateDir, 'collab', 'managed_agents.json'),
       'utf8',
     ));
     assert.equal(
@@ -672,6 +642,8 @@ test('daemon-backed CLI mutations publish through the admin authority', { timeou
     assert.equal((await fetch(`${baseUrl}/admin/v1/bootstrap`)).status, 200);
   } finally {
     await stopChild(daemon);
+    auth.store.close();
+    fixtureFetches.delete(baseUrl);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -687,9 +659,12 @@ test('HTTP session launches honor human and agent coordinator rosters', {
   const fakeTmux = createFakeTmux(root);
   const port = await reservePort();
   const baseUrl = `http://127.0.0.1:${port}`;
+  const auth = provision(root, workspace, baseUrl);
+  fixtureFetches.set(baseUrl, auth.fetch);
   let output = '';
   const environment = {
     ...process.env,
+    ...auth.env,
     CODEX_BIN: fakeTmux.fakeCodex,
     DOCKER_CONTAINER: '1',
     NOTTY_NOSH_PROFILES: 'agents',
@@ -779,27 +754,30 @@ test('HTTP session launches honor human and agent coordinator rosters', {
     assert.ok(payload.session.agents.every(
       (agent) => agent.permissionMode === 'danger-full-access',
     ));
+    const consoleCredential = readCredentialFile(payload.session.consoleCredentialFile);
+    const consolePrincipal = auth.store.authenticate(consoleCredential.token);
+    assert.equal(consolePrincipal.id, payload.session.consolePrincipalId);
+    assert.equal(consolePrincipal.sessionId, payload.session.id);
+    assert.equal(consolePrincipal.role, 'agent');
+    assert.deepEqual(consolePrincipal.channels, [payload.session.channel]);
+    assert.notEqual(consolePrincipal.id, payload.session.agents[0].principalId);
 
-    const agentMessageResponse = await fetch(`${baseUrl}/admin/v1/commands/send`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        agent: 'qa',
-        channel: 'metrics',
-        to: 'coordinator',
-        body: 'agent telemetry message',
-      }),
-    });
-    const agentMessagePayload = await agentMessageResponse.json();
-    assert.equal(agentMessageResponse.status, 200, JSON.stringify(agentMessagePayload));
-    const agentMessage = agentMessagePayload.result;
-    assert.equal(agentMessage.schema_version, 2);
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    const agentCredential = readCredentialFile(payload.session.agents[0].credentialFile);
+    const agentClient = new Client({ name: 'fixture-agent', version: '1' });
+    await agentClient.connect(new StreamableHTTPClientTransport(new URL(agentCredential.url), { fetch: createCredentialFetch(agentCredential) }));
+    try {
+      await agentClient.callTool({ name: 'send_message', arguments: { channel: 'lobby', body: 'agent telemetry message' } });
+    } finally { await agentClient.close(); }
+    const agentMessage = (await fetch(`${baseUrl}/admin/v1/channels/lobby/messages?limit=10`).then(res => res.json())).messages.at(-1);
+    assert.equal(agentMessage.schema_version, 3);
     assert.equal(agentMessage.session_id, payload.session.id);
     assert.equal(agentMessage.session_agent_id, 'qa');
     assert.equal(agentMessage.author_type, 'agent');
     assert.equal(agentMessage.author_snapshot.role, 'qa');
 
-    const humanMessageResponse = await fetch(`${baseUrl}/admin/v1/channels/metrics/messages`, {
+    const humanMessageResponse = await fetch(`${baseUrl}/admin/v1/channels/lobby/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ agent: 'qa', body: 'human telemetry message' }),
@@ -810,7 +788,7 @@ test('HTTP session launches honor human and agent coordinator rosters', {
     assert.equal(humanMessagePayload.message.session_id, null);
 
     const feedbackResponse = await fetch(
-      `${baseUrl}/admin/v1/channels/metrics/messages/${agentMessage.id}/feedback`,
+      `${baseUrl}/admin/v1/channels/lobby/messages/${agentMessage.id}/feedback`,
       {
         method: 'PUT',
         headers: {
@@ -826,7 +804,7 @@ test('HTTP session launches honor human and agent coordinator rosters', {
     assert.equal(feedbackPayload.feedback.helpfulPercentage, 100);
 
     const metricsPage = await fetch(
-      `${baseUrl}/admin/v1/channels/metrics/messages?limit=10`,
+      `${baseUrl}/admin/v1/channels/lobby/messages?limit=10`,
       { headers: { 'x-notty-collab-operator': 'alice' } },
     ).then((entry) => entry.json());
     const enrichedAgentMessage = metricsPage.messages.find(
@@ -908,6 +886,8 @@ test('HTTP session launches honor human and agent coordinator rosters', {
       headers: { 'content-type': 'application/json' },
     });
     assert.equal(stopPair.status, 200, await stopPair.text());
+    assert.throws(() => auth.store.authenticate(consoleCredential.token), /revoked/);
+    assert.equal(fs.existsSync(payload.session.consoleCredentialFile), false);
     const newTaskResponse = await fetch(`${baseUrl}/admin/v1/tasks`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'Delivery roster test' }),
@@ -989,6 +969,8 @@ test('HTTP session launches honor human and agent coordinator rosters', {
     );
   } finally {
     await stopChild(daemon);
+    auth.store.close();
+    fixtureFetches.delete(baseUrl);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

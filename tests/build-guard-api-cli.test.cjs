@@ -405,6 +405,14 @@ test('failed human network learning exposes its preserved private bundle without
     true,
   );
   assert.deepEqual(human, ['Private bundle: /tmp/nosh-build-evidence-preserved\n']);
+  const failedProfile = [];
+  assert.equal(emitPreservedBuildBundleNotice({
+    ...error, captures: [{ runId: 'failed-profile-cold' }],
+  }, ['build', 'profile'], failedProfile.push.bind(failedProfile)), true);
+  assert.deepEqual(failedProfile, [
+    'Private bundle: /tmp/nosh-build-evidence-preserved\n',
+    'Inspect retained HTTPS traffic: nosh capture open failed-profile-cold\n',
+  ]);
 
   for (const mode of ['--json', '--private-json', '--dry-run']) {
     const machine = [];
@@ -468,7 +476,7 @@ test('hidden privileged lifecycle command rejects management-socket overrides', 
 
 test('privileged build helper is constrained to lifecycle RPCs and invoking-user ownership', () => {
   const source = fs.readFileSync(
-    path.join(appRoot, 'scripts', 'nosh-guard.mjs'),
+    path.join(appRoot, 'lib', 'guardd', 'cli', 'guard.mjs'),
     'utf8',
   );
   const start = source.indexOf('async function commandBuildSession(argv)');
@@ -534,6 +542,6 @@ test('private build failure output retains artifact paths while redacted output 
       }), /collector failed/);
     });
     if (options.json) assert.equal(output, '');
-    else assert.deepEqual(JSON.parse(output), { kind: 'NoshBuildCaptureFailure', bundleDir: '/private/failed-capture', portableBundleDir: '/private/failed-capture/portable' });
+    else assert.deepEqual(JSON.parse(output), { kind: 'NoshBuildCaptureFailure', bundleDir: '/private/failed-capture', portableBundleDir: '/private/failed-capture/portable', captures: [] });
   }
 });

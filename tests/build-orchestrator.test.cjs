@@ -595,19 +595,20 @@ test('dry-run profiles need no Docker daemon and network learning is always cold
       context,
       mode: 'build-net-learn',
       dryRun: true,
-      httpCapture: 'burp',
+      httpCapture: 'unknown',
     }),
-    /--http-capture must be none or mitmproxy/,
+    /--http-capture must be none, mitmproxy, or burp/,
   );
-  await assert.rejects(
-    executeBuildProfile({
-      context,
-      mode: 'build-profile',
-      dryRun: true,
-      httpCapture: 'mitmproxy',
-    }),
-    /--http-capture is supported only by build net learn/,
-  );
+  const capturedProfile = await executeBuildProfile({
+    context,
+    mode: 'build-profile',
+    dryRun: true,
+    cacheMode: 'compare',
+    httpCapture: 'mitmproxy',
+  });
+  assert.equal(capturedProfile.mode, 'build-profile');
+  assert.equal(capturedProfile.cacheMode, 'compare');
+  assert.equal(capturedProfile.httpCapture, 'mitmproxy');
 
   for (const [ownedInput, message] of [
     [{ buildArg: ['HTTP_PROXY=http://unreviewed-proxy:8080'] }, /owns the HTTP_PROXY build argument/],
@@ -2341,7 +2342,6 @@ test('compare profiling brackets both Buildx passes with privileged sensor sessi
     '[build] starting build profile',
     '[build] Docker preflight complete',
     '[build] preparing BuildKit builder',
-    '[build] BuildKit builder ready',
     '[build] preparing cold sensors',
     '[build] starting cold pass',
     '[build] DONE 1.0s [cold] RUN build-step',
@@ -2386,12 +2386,15 @@ test('compare profiling brackets both Buildx passes with privileged sensor sessi
       assert.equal(input.dockerfile, fs.realpathSync(path.join(context, 'Dockerfile')));
       assert.match(fs.readFileSync(input.dockerfile, 'utf8'), /nosh-http-capture-ca-secret=v1/);
       const managedRoot = path.join(input.bundleDir, 'http-capture');
-      const managedCasRoot = path.join(managedRoot, 'cas');
+      const managedCasRoot = path.join(managedRoot, input.pass, 'cas');
       fs.mkdirSync(managedCasRoot, { recursive: true, mode: 0o700 });
       fs.chmodSync(managedRoot, 0o700);
       fs.chmodSync(managedCasRoot, 0o700);
       managedSession = {
         runId: input.runId,
+        pass: input.pass,
+        phase: input.phase,
+        purpose: input.purpose,
         root: managedRoot,
         networkName: managedNetworkName,
         proxyAlias: 'nosh-http-proxy',
@@ -2618,6 +2621,7 @@ test('compare profiling brackets both Buildx passes with privileged sensor sessi
     managedResult.bundleDir,
     'private',
     'http-capture',
+    'cold',
     'cas',
   );
   const finalContentStore = new httpContentStore.HttpContentStore({
@@ -2665,11 +2669,277 @@ test('compare profiling brackets both Buildx passes with privileged sensor sessi
   assert.ok(managedBuild.includes(
     `id=nosh-http-ca,src=${managedSession.caPath}`,
   ));
-  assert.ok(managedProgress.indexOf('[build] stopping managed HTTP observation proxy')
-    < managedProgress.indexOf('[build] cleaning up BuildKit builder'));
+  assert.ok(managedLifecycle.indexOf('capture-stop')
+    < managedLifecycle.indexOf('builder-cleanup'));
+
+  await t.test('Burp compare capture remains open after both build passes and cannot create policy', async () => {
+    const markers = [];
+    const caPath = path.join(home, 'burp-public-ca.pem');
+    fs.writeFileSync(caPath, 'public fixture', { mode: 0o600 });
+    const session = { captureId: 'burp-fixture', networkName: 'nosh-burp-inspection',
+      recorder: { networkName: managedNetworkName }, proxyAlias: '172.30.0.2', proxyIpv4: '172.30.0.2', proxyPort: 8080, caPath };
+    const result = await executeBuildProfile({ context, home, mode: 'build-profile', cacheMode: 'compare',
+      platform: 'linux/amd64', httpCapture: 'burp', tag: 'example:burp' }, {
+      dockerInfo: () => ({ endpoint: 'unix:///var/run/docker.sock', info: { OSType: 'linux', CgroupVersion: '2' } }),
+      spawnSyncImpl(command, args, options) {
+        if (command === 'docker' && args[0] === 'network' && args[1] === 'connect') {
+          assert.equal(args[2], session.networkName);
+          assert.match(args[3], /^[a-f0-9]{64}$/);
+          markers.push('attach'); return { status: 0, stdout: '', stderr: '' };
+        }
+        return spawnSyncImpl(command, args, options);
+      },
+      spawnImpl, privilegedInvoker, reportProgress() {},
+      burpCaptureManager: {
+        async startManagedBurpCapture(input) { assert.equal(input.phase, 'build'); markers.push('start'); return session; },
+        async finishManagedBurpProfile(id, input) { assert.equal(id, session.captureId); markers.push(input.pass || 'finished'); },
+      },
+      stopManagedHttpCapture() { assert.fail('Burp must stay open after profiling'); },
+      managedHttpBuildOptions: httpCaptureManager.managedHttpBuildOptions,
+    });
+    assert.equal(result.status, 0);
+    assert.equal(result.manifest.candidateEligible, false);
+    assert.equal(result.candidate, null);
+    assert.deepEqual(markers, ['start', 'cold', 'attach', 'warm', 'finished']);
+    assert.equal(result.captures[0].runId, session.captureId);
+    assert.equal(result.captures[0].status, 'running');
+  });
+
+  await t.test('debug compare capture keeps both passes private and separate from policy eligibility', async () => {
+    managedLifecycle.length = 0;
+    const captures = [];
+    const sessions = [];
+    const debugResult = await executeBuildProfile({
+      context, home, mode: 'build-profile', cacheMode: 'compare',
+      platform: 'linux/amd64', httpCapture: 'mitmproxy', tag: 'example:debug',
+    }, {
+      dockerInfo: () => ({ endpoint: 'unix:///var/run/docker.sock', info: { OSType: 'linux', CgroupVersion: '2' } }),
+      spawnSyncImpl, spawnImpl, privilegedInvoker, reportProgress() {},
+      async startManagedHttpCapture(input) {
+        managedLifecycle.push(`capture-start:${input.pass}`);
+        assert.equal(input.phase, 'build');
+        assert.equal(input.purpose, 'debug');
+        assert.equal(input.networkName, input.pass === 'cold' ? undefined : managedNetworkName);
+        const directory = path.join(input.bundleDir, 'http-capture', input.pass);
+        fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+        const session = {
+          runId: input.runId, pass: input.pass, phase: input.phase, purpose: input.purpose,
+          networkName: managedNetworkName, networkCreated: input.pass === 'cold',
+          proxyAlias: 'nosh-http-proxy', proxyPort: 8080, proxyIpv4: '172.30.0.2',
+          caPath: path.join(input.bundleDir, 'fake-ca.pem'), caDigest: `sha256:${'a'.repeat(64)}`,
+          flowPath: path.join(directory, 'flows.mitm'), debugPath: path.join(directory, 'debug.ndjson'),
+          stopped: false,
+        };
+        fs.writeFileSync(session.flowPath, `private ${input.pass} flow`, { mode: 0o600 });
+        fs.writeFileSync(session.debugPath, '{}\n', { mode: 0o600 });
+        sessions.push(session);
+        return session;
+      },
+      managedHttpBuildOptions: httpCaptureManager.managedHttpBuildOptions,
+      async stopManagedHttpCapture(session) {
+        managedLifecycle.push(`capture-stop:${session.pass}`);
+        session.stopped = true;
+        return {
+          records: [{ errors: 0, coverageGaps: [] }],
+          debugArtifacts: { flowPath: session.flowPath, debugPath: session.debugPath, stats: {
+            complete: session.pass === 'cold', issues: session.pass === 'cold' ? [] : ['private-body-truncated'],
+          } },
+        };
+      },
+      cleanupManagedHttpCaptureNetwork(session) {
+        assert.equal(session, sessions[0]);
+        managedLifecycle.push('network-cleanup');
+        session.networkCreated = false;
+      },
+      correlateManagedHttpEvidence() {
+        assert.fail('debugging profile capture must not become policy HTTP evidence');
+      },
+      async registerHttpCapture(capture) {
+        assert.ok(fs.existsSync(capture.flowPath), 'index registration follows durable private copy');
+        captures.push(capture);
+      },
+    });
+    assert.equal(debugResult.status, 0);
+    assert.equal(debugResult.manifest.complete, true);
+    assert.equal(debugResult.manifest.candidateEligible, false);
+    assert.equal(debugResult.candidate, null);
+    assert.equal(debugResult.manifest.sources.some(source => source.name === 'http'), false);
+    assert.deepEqual(captures.map(capture => [capture.pass, capture.status, capture.policyEligible]), [
+      ['cold', 'complete', false], ['warm', 'partial', false],
+    ]);
+    assert.ok(captures[1].gaps.includes('private-body-truncated'));
+    assert.notEqual(captures[0].flowPath, captures[1].flowPath);
+    assert.deepEqual(managedLifecycle, [
+      'capture-start:cold', 'builder-create', 'build', 'capture-stop:cold',
+      'capture-start:warm', 'build', 'capture-stop:warm', 'builder-cleanup', 'network-cleanup',
+    ]);
+    assert.ok(sessions.every(session => session.stopped));
+    assert.ok(debugResult.manifest.limitations.some(message => /proxy instrumentation overhead/.test(message)));
+  });
+
+  await t.test('durable capture excludes the CA private directory after cleanup fails', async () => {
+    const captures = [];
+    let stagingDirectory;
+    let cleanupCalled = false;
+    await assert.rejects(executeBuildProfile({
+      context, home, mode: 'build-profile', cacheMode: 'cold',
+      platform: 'linux/amd64', httpCapture: 'mitmproxy', tag: 'example:cleanup',
+    }, {
+      dockerInfo: () => ({ endpoint: 'unix:///var/run/docker.sock', info: { OSType: 'linux', CgroupVersion: '2' } }),
+      spawnSyncImpl, spawnImpl, privilegedInvoker, reportProgress() {},
+      async startManagedHttpCapture(input) {
+        stagingDirectory = input.bundleDir;
+        const root = path.join(input.bundleDir, 'http-capture');
+        const confdir = path.join(root, 'conf');
+        const directory = path.join(root, input.pass);
+        fs.mkdirSync(confdir, { recursive: true, mode: 0o700 });
+        fs.mkdirSync(directory, { mode: 0o700 });
+        const session = {
+          runId: input.runId, pass: input.pass, phase: input.phase, purpose: input.purpose,
+          root, confdir, networkName: managedNetworkName, networkCreated: true,
+          proxyAlias: 'nosh-http-proxy', proxyPort: 8080, proxyIpv4: '172.30.0.2',
+          caPath: path.join(confdir, 'mitmproxy-ca-cert.pem'), caDigest: `sha256:${'a'.repeat(64)}`,
+          flowPath: path.join(directory, 'flows.mitm'), debugPath: path.join(directory, 'debug.ndjson'),
+          stopped: false,
+        };
+        fs.writeFileSync(path.join(confdir, 'mitmproxy-ca.pem'), 'PRIVATE CA KEY MUST NOT BE RETAINED', { mode: 0o600 });
+        fs.writeFileSync(session.caPath, 'public certificate', { mode: 0o600 });
+        fs.writeFileSync(session.flowPath, 'private captured traffic', { mode: 0o600 });
+        fs.writeFileSync(session.debugPath, '{}\n', { mode: 0o600 });
+        return session;
+      },
+      managedHttpBuildOptions: httpCaptureManager.managedHttpBuildOptions,
+      async stopManagedHttpCapture(session) {
+        session.stopped = true;
+        return {
+          records: [{ errors: 0, coverageGaps: [] }],
+          debugArtifacts: { flowPath: session.flowPath, debugPath: session.debugPath,
+            stats: { complete: true, issues: [] } },
+        };
+      },
+      cleanupManagedHttpCaptureNetwork(session) {
+        cleanupCalled = true;
+        assert.ok(fs.existsSync(path.join(session.confdir, 'mitmproxy-ca.pem')));
+        throw new Error('simulated capture CA cleanup failure');
+      },
+      async registerHttpCapture(capture) { captures.push(capture); },
+    }), (error) => {
+      assert.match(error.message, /simulated capture CA cleanup failure/);
+      const retainedRoot = path.join(error.bundleDir, 'private', 'http-capture');
+      assert.equal(fs.existsSync(path.join(retainedRoot, 'conf')), false);
+      assert.equal(fs.readFileSync(path.join(retainedRoot, 'cold', 'flows.mitm'), 'utf8'), 'private captured traffic');
+      assert.equal(fs.existsSync(path.join(retainedRoot, 'cold', 'debug.ndjson')), true);
+      assert.equal(fs.existsSync(stagingDirectory), true);
+      assert.equal(fs.existsSync(path.join(stagingDirectory, 'http-capture', 'conf', 'mitmproxy-ca.pem')), true);
+      assert.equal(error.httpCaptureStagingDir, stagingDirectory);
+      assert.equal(fs.statSync(error.httpCaptureCleanupPath).mode & 0o777, 0o600);
+      assert.equal(error.captures.length, 1);
+      assert.equal(error.captures[0].flowPath, path.join(retainedRoot, 'cold', 'flows.mitm'));
+      return true;
+    });
+    assert.equal(cleanupCalled, true);
+    assert.equal(captures.length, 1);
+  });
+
+  for (const failure of ['start', 'stop']) {
+    await t.test(`warm ${failure} containment failure preserves the shared CA and all ownership receipts`, async () => {
+      let stagingDirectory;
+      let caOwner;
+      const sessions = [];
+      await assert.rejects(executeBuildProfile({
+        context, home, mode: 'build-profile', cacheMode: 'compare',
+        platform: 'linux/amd64', httpCapture: 'mitmproxy', tag: `example:warm-${failure}-failure`,
+      }, {
+        dockerInfo: () => ({ endpoint: 'unix:///var/run/docker.sock', info: { OSType: 'linux', CgroupVersion: '2' } }),
+        spawnSyncImpl, spawnImpl, privilegedInvoker, reportProgress() {},
+        async startManagedHttpCapture(input) {
+          stagingDirectory = input.bundleDir;
+          const root = path.join(input.bundleDir, 'http-capture');
+          const confdir = path.join(root, 'conf');
+          const directory = path.join(root, input.pass);
+          fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+          if (input.pass === 'cold') {
+            fs.mkdirSync(confdir, { mode: 0o700 });
+            const stat = fs.statSync(confdir);
+            caOwner = { runId: input.runId, attemptId: '11111111-1111-4111-8111-111111111111',
+              dev: String(stat.dev), ino: String(stat.ino) };
+            fs.writeFileSync(path.join(confdir, '.nosh-owner.json'), JSON.stringify(caOwner), { mode: 0o600 });
+            fs.writeFileSync(path.join(confdir, 'mitmproxy-ca.pem'), 'shared private CA', { mode: 0o600 });
+            fs.writeFileSync(path.join(confdir, 'mitmproxy-ca-cert.pem'), 'public CA', { mode: 0o600 });
+          } else {
+            assert.equal(input.caOwner, caOwner);
+            assert.equal(input.networkName, managedNetworkName);
+          }
+          const session = {
+            runId: input.runId, pass: input.pass, phase: input.phase, purpose: input.purpose,
+            root, confdir, caOwner, caCleanupPending: true,
+            attemptId: input.pass === 'cold' ? caOwner.attemptId : '22222222-2222-4222-8222-222222222222',
+            containerId: (input.pass === 'cold' ? 'c' : 'e').repeat(64),
+            containerName: `capture-${input.pass}`, containerMayExist: true, containerStarted: true,
+            networkName: managedNetworkName, networkCreated: input.pass === 'cold',
+            networkId: input.pass === 'cold' ? 'd'.repeat(64) : null,
+            proxyAlias: 'nosh-http-proxy', proxyPort: 8080, proxyIpv4: '172.30.0.2',
+            caPath: path.join(confdir, 'mitmproxy-ca-cert.pem'), caDigest: `sha256:${'a'.repeat(64)}`,
+            flowPath: path.join(directory, 'flows.mitm'), debugPath: path.join(directory, 'debug.ndjson'),
+            stopped: false,
+          };
+          fs.writeFileSync(session.flowPath, `private ${input.pass} capture`, { mode: 0o600 });
+          fs.writeFileSync(session.debugPath, '{}\n', { mode: 0o600 });
+          sessions.push(session);
+          if (input.pass === 'warm' && failure === 'start') {
+            session.containerId = null;
+            session.containerStarted = false;
+            session.containerCreationUnknown = true;
+            const error = new Error('warm create transport lost and containment unknown');
+            error.managedHttpResources = httpCaptureManager.managedHttpCaptureCleanupResources(session);
+            throw error;
+          }
+          return session;
+        },
+        managedHttpBuildOptions: httpCaptureManager.managedHttpBuildOptions,
+        async stopManagedHttpCapture(session) {
+          session.stopped = true;
+          session.containerStarted = false;
+          if (session.pass === 'warm') {
+            const error = new Error('warm container removal outcome unknown');
+            error.managedHttpResources = httpCaptureManager.managedHttpCaptureCleanupResources(session);
+            throw error;
+          }
+          session.containerMayExist = false;
+          return { records: [{ errors: 0, coverageGaps: [] }], debugArtifacts: {
+            flowPath: session.flowPath, debugPath: session.debugPath,
+            stats: { complete: true, issues: [] },
+          } };
+        },
+        cleanupManagedHttpCaptureNetwork() {
+          assert.fail('shared network and CA cleanup must wait for the warm collector');
+        },
+        async registerHttpCapture() {},
+      }), error => {
+        assert.match(error.message, /cleanup remains pending/);
+        assert.equal(error.httpCaptureStagingDir, stagingDirectory);
+        assert.equal(fs.readFileSync(path.join(stagingDirectory, 'http-capture', 'conf', 'mitmproxy-ca.pem'), 'utf8'), 'shared private CA');
+        assert.equal(fs.existsSync(path.join(error.bundleDir, 'private', 'http-capture', 'conf')), false);
+        const receipt = JSON.parse(fs.readFileSync(error.httpCaptureCleanupPath, 'utf8'));
+        assert.equal(fs.statSync(error.httpCaptureCleanupPath).mode & 0o777, 0o600);
+        assert.deepEqual(receipt.resources, error.managedHttpCleanupResources);
+        assert.equal(receipt.resources.length, 2);
+        const cold = receipt.resources.find(resources => resources.pass === 'cold');
+        const warm = receipt.resources.find(resources => resources.pass === 'warm');
+        assert.equal(cold.networkId, 'd'.repeat(64));
+        assert.equal(cold.networkMayExist, true);
+        assert.equal(warm.containerMayExist, true);
+        assert.equal(warm.containerCreationUnknown, failure === 'start');
+        assert.equal(warm.containerId, failure === 'start' ? null : 'e'.repeat(64));
+        assert.equal(warm.attemptId, sessions[1].attemptId);
+        assert.deepEqual(warm.caOwner, caOwner);
+        return true;
+      });
+    });
+  }
 });
 
-test('managed capture cleanup aggregates bootstrap, proxy stop, and network failures', async (t) => {
+test('managed capture cleanup aggregates bootstrap and stop failures while deferring shared resources', async (t) => {
   const context = buildContext(t);
   fs.appendFileSync(
     path.join(context, 'Dockerfile'),
@@ -2753,9 +3023,7 @@ test('managed capture cleanup aggregates bootstrap, proxy stop, and network fail
         throw new Error('capture stop failed');
       },
       cleanupManagedHttpCaptureNetwork(selected) {
-        events.push('network-cleanup');
-        assert.equal(selected, session);
-        throw new Error('capture network cleanup failed');
+        assert.fail('network cleanup must not run while collector containment is unknown');
       },
       reportProgress() {},
     }),
@@ -2771,7 +3039,8 @@ test('managed capture cleanup aggregates bootstrap, proxy stop, and network fail
       assert.ok(messages.some((message) => /builder bootstrap failed/.test(message)));
       assert.ok(messages.some((message) => /builder cleanup failed/.test(message)));
       assert.ok(messages.some((message) => /capture stop failed/.test(message)));
-      assert.ok(messages.some((message) => /capture network cleanup failed/.test(message)));
+      assert.ok(messages.some((message) => /every pass collector to be removed/.test(message)));
+      assert.equal(fs.existsSync(error.httpCaptureCleanupPath), true);
       return true;
     },
   );
@@ -2782,7 +3051,6 @@ test('managed capture cleanup aggregates bootstrap, proxy stop, and network fail
     'builder-bootstrap',
     'builder-cleanup',
     'capture-stop',
-    'network-cleanup',
   ]);
 });
 

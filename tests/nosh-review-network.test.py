@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
 """Offline allocation/attestation regressions; never invokes Docker or host ip."""
 import contextlib
-import importlib.util
 import io
 import ipaddress
 import json
 import os
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
 
-SPEC = importlib.util.spec_from_file_location('review_network',
-    Path(__file__).resolve().parents[1] / 'scripts/nosh-review-network.py')
-NETWORK = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(NETWORK)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+import nosh.review_network as NETWORK
 ID = 'a' * 64
 OTHER_ID = 'b' * 64
 

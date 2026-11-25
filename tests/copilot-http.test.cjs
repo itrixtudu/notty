@@ -33,7 +33,7 @@ function createOperations() {
     stop(id) {
       bindings.delete(id);
     },
-    ask(id, input) {
+    async ask(id, input) {
       return { copilot: bindings.get(id), message: input };
     },
     renew(id, input) {
@@ -42,7 +42,7 @@ function createOperations() {
         lease: { purpose: input.target || 'visible', status: 'active' }
       };
     },
-    approveProposal(id, proposalId) {
+    async approveProposal(id, proposalId) {
       return { copilot: bindings.get(id), proposal: { id: proposalId, status: 'approved' } };
     },
     subscribe(listener) {

@@ -1,3 +1,4 @@
+import { reviewEnvironment, setupReviewContext } from '../setup/reviewContext.js';
 import fs, { constants } from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -8,7 +9,7 @@ import { globMatch, matchRule, validateRules } from '../command-policy/model.js'
 const MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_DETAIL = 64 * 1024;
 const PAGE_SIZE = 50;
-let cached;
+const evidenceCache = new Map();
 const signature = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.mode, stat.uid, stat.nlink].join(':');
 
 export function validateDescriptor(value) {
@@ -25,15 +26,17 @@ export function validateDescriptor(value) {
 export async function openEvidence(snapshot) {
   if (!snapshot.requestEvidence) throw new Error('Request details were not captured. Run nosh tools init for a fresh audit.');
   const descriptor = validateDescriptor(snapshot.requestEvidence);
-  const filename = path.join(process.env.NOTTY_TOOL_REVIEW_INPUT_DIR, descriptor.file);
+  const filename = path.join(reviewEnvironment().NOTTY_TOOL_REVIEW_INPUT_DIR, descriptor.file);
   const file = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat({ bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || stat.uid !== BigInt(process.geteuid()) || (stat.mode & 0o077n)
         || stat.size !== BigInt(descriptor.bytes)) throw new Error('Request evidence must be a private, singly linked owned file.');
     const key = `${filename}:${snapshot.digest}:${signature(stat)}`;
+    const cached = evidenceCache.get(filename);
     if (cached?.key === key) return cached.db;
-    cached?.db.close(); cached = null;
+    if (!cached && evidenceCache.size >= 32) throw new Error('Too many open evidence snapshots; restart setup to release them.');
+    cached?.db.close(); evidenceCache.delete(filename);
     const hash = crypto.createHash('sha256');
     for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
     if (`sha256:${hash.digest('hex')}` !== descriptor.digest || signature(await file.stat({ bigint: true })) !== signature(stat)) {
@@ -54,7 +57,7 @@ export async function openEvidence(snapshot) {
         groups.delete(row.group_id);
       }
       if ([...groups.values()].some(count => count !== 0)) throw new Error('Missing request evidence groups.');
-      cached = { key, db };
+      evidenceCache.set(filename, { key, db });
       return db;
     } catch (error) { db.close(); throw error; }
   } finally { await file.close(); }

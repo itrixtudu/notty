@@ -1,3 +1,4 @@
+import { reviewUrl } from '../../modules/setup/reviewUrl';
 import { useEffect, useState } from 'react';
 import { COMMANDS, ENFORCEMENT, emptyRules, validateRules } from '../../modules/command-policy/model.js';
 import shared from '../policy-review/PolicyReview.module.css';
@@ -13,9 +14,9 @@ function formatRequest(value) {
 }
 
 async function api(token, query, document, signal) {
-  const response = await fetch('/api/tool-review' + (query ? '?' + new URLSearchParams(query) : ''), {
+  const response = await fetch(reviewUrl('/api/tool-review' + (query ? '?' + new URLSearchParams(query) : '')), {
     method: document ? 'POST' : 'GET', cache: 'no-store', signal,
-    headers: { Authorization: `Bearer ${token}`, ...(document ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { 'X-Nosh-Setup': '1', Authorization: `Bearer ${token}`, ...(document ? { 'Content-Type': 'application/json' } : {}) },
     ...(document ? { body: JSON.stringify(document) } : {}),
   });
   const result = await response.json();

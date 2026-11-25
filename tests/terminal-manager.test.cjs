@@ -59,6 +59,50 @@ test('Zsh integration restores startup state and replays zshenv before zshrc', (
   assert.ok(selectEffectiveZdotdir < sourceZshrc);
 });
 
+test('isolated terminals use the workload cwd and Zsh home when the logical workspace is absent', async (t) => {
+  const broker = require('../lib/workloadBrokerClient.cjs');
+  const manager = await import('../lib/terminalManager.js');
+  const keys = ['NOTTY_WORKDIR', 'HOME', 'ZDOTDIR', 'NOTTY_SHELL_INTEGRATION'];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+  process.env.NOTTY_WORKDIR = '/host/project-not-mounted-in-run';
+  process.env.HOME = '/private/service-home';
+  process.env.NOTTY_SHELL_INTEGRATION = 'true';
+  delete process.env.ZDOTDIR;
+  t.mock.method(broker, 'enabled', () => true);
+  t.mock.method(broker.workloadFs, 'statSync', () => { throw new Error('ENOENT'); });
+  t.mock.method(broker, 'requestSync', (operation) => {
+    assert.equal(operation, 'health');
+    return { cwd: '/application', home: '/home/workload' };
+  });
+  let launch;
+  let onExit;
+  t.mock.method(broker, 'spawnPty', (shell, args, options) => {
+    launch = { shell, args, options };
+    return {
+      pid: 123456,
+      onData() {},
+      onExit(callback) { onExit = callback; },
+      kill() { onExit({ exitCode: 0 }); },
+    };
+  });
+  const terminal = manager.spawnTrustedTerminal({ shell: 'zsh' });
+  try {
+    assert.equal(terminal.cwd, '/application');
+    assert.equal(launch.options.cwd, '/application');
+    assert.equal(launch.options.env.NOTTY_ORIGINAL_ZDOTDIR_PATH, '/home/workload');
+  } finally {
+    const exited = new Promise((resolve) => manager.onTerminalExit(terminal.id, resolve));
+    manager.killTerminal(terminal.id);
+    await exited;
+  }
+});
+
 test('terminal dimensions use nullish defaults and reject non-positive values', async () => {
   const {
     getTerminalSummary,
@@ -107,6 +151,30 @@ test('terminal dimensions use nullish defaults and reject non-positive values', 
     });
     killTerminal(session.id);
   });
+});
+
+test('terminal shutdown waits for every exit audit receipt', async () => {
+  const {
+    listTerminals,
+    spawnTrustedTerminal,
+    stopTerminalsAndWaitForAudit,
+  } = await import('../lib/terminalManager.js');
+  spawnTrustedTerminal({
+    shell: 'bash',
+    command: 'sleep 30',
+    shellIntegration: false,
+  });
+  spawnTrustedTerminal({
+    shell: 'bash',
+    command: 'sleep 30',
+    shellIntegration: false,
+  });
+
+  const result = await stopTerminalsAndWaitForAudit({ timeoutMs: 5_000 });
+
+  assert.ok(result.terminals >= 2);
+  assert.equal(result.drained, result.terminals);
+  assert.equal(listTerminals().length, 0);
 });
 
 test('terminal input and heuristic command events preserve actor and binding isolation', async () => {

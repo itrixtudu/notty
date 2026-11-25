@@ -14,13 +14,21 @@ import sqlite3
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+from nosh import codex_launch, codex_profile, inspection as http_inspection
+from nosh.diagnostics import LaunchDiagnostic, describe, emit
+from nosh.maintenance import launch_reservation
+
 STATE_ROOT = Path('/var/lib/nosh-tool-policies')
 DESTINATION = '/etc/nosh/policy'
 RUNTIME = '/var/lib/nosh-agent-state'
 LABEL = 'io.notty.tool-policy.'
 PROTECTED_TARGETS = (DESTINATION, RUNTIME, '/bin', '/sbin', '/lib', '/lib64', '/usr', '/proc', '/sys', '/dev',
                      '/etc/ld.so.preload', '/etc/ld.so.cache', '/etc/ld.so.conf', '/etc/passwd', '/etc/group',
-                     '/run/nosh-tool-policy-ready', '/run/nosh-guard/release')
+                     '/run/nosh-tool-policy-ready', '/run/nosh-guard/release', '/run/nosh-audit.sock')
+AUDIT_SOCKET_TARGET = Path('/run/nosh-audit.sock')
+AUDIT_TRANSPORT_LABEL = 'io.notty.audit.transport'
+AUDIT_TRANSPORT_VALUE = 'ssh-streamlocal-v1'
 INPUT_FILES = ('allow.json', 'not-yet.json', 'rules-review.json', 'planning.config.toml', 'implementation.config.toml')
 MAX_BYTES = 25 * 1024 * 1024
 LIMITATIONS = ('individual-tools-not-enforced', 'unknown-commands-not-universally-blocked',
@@ -314,7 +322,10 @@ class Store:
             return None
         self.secure(location)
         if revision is None:
-            active = json.loads(read_file(location / 'active.json', self.owner))
+            try:
+                active = json.loads(read_file(location / 'active.json', self.owner))
+            except FileNotFoundError:
+                return None
             revision = active['revision']
         if not re.fullmatch(r'sha256:[a-f0-9]{64}', revision or ''):
             raise ValueError('Invalid applied policy revision')
@@ -331,6 +342,34 @@ class Store:
         return {'enabled': True, 'revision': revision, 'directory': str(directory), 'environment': environment,
                 'binding': binding, 'runtime': str(location / 'runtime'), 'enforcementScope': 'container-filesystem',
                 'limitations': list(LIMITATIONS)}
+
+    def deactivate(self, workspace, workload='dev', dry_run=False):
+        if os.geteuid() != self.owner:
+            raise ValueError('Deactivate requires the installed privileged Nosh Guard authority')
+        location = self.location(workspace, workload)
+        if not self.root.exists() or not location.exists():
+            return {'workload': workload, 'changed': False, 'enabled': False}
+        self.secure(self.root)
+        self.secure(location)
+        if dry_run:
+            active = self.load(workspace, workload)
+            return {'workload': workload, 'changed': bool(active), 'enabled': bool(active),
+                    'revision': active['revision'] if active else None}
+        lock = os.open(location / '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            active = self.load(workspace, workload)
+            if active:
+                (location / 'active.json').unlink()
+                directory_fd = os.open(location, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            return {'workload': workload, 'changed': bool(active), 'enabled': False,
+                    'revision': active['revision'] if active else None}
+        finally:
+            os.close(lock)
 
     def activate(self, workspace, environment, data, revision):
         if os.geteuid() != self.owner:
@@ -407,6 +446,34 @@ def check_no_host_ipc(source):
             raise ValueError('Host sockets and devices cannot be exposed through directory mounts')
 
 
+def validate_audit_socket_bind(source, target, access, env, labels, applied, workspace, store):
+    if target != AUDIT_SOCKET_TARGET:
+        return False
+    if access != 'ro':
+        raise ValueError('Audit capability socket must be mounted read-only')
+    if (env.get('NOSH_AUDIT_SOCKET') != str(AUDIT_SOCKET_TARGET)
+            or env.get('NOSH_AUDIT_REQUIRED') != 'true'
+            or not re.fullmatch(r'[A-Za-z0-9_.-]{1,255}', env.get('NOSH_AUDIT_RUN_ID', ''))
+            or env.get('NOSH_AUDIT_RUN_ID') in ('.', '..')
+            or not re.fullmatch(r'[a-f0-9]{64}', env.get('NOSH_AUDIT_WORKSPACE_KEY', ''))
+            or labels.get(AUDIT_TRANSPORT_LABEL) != AUDIT_TRANSPORT_VALUE):
+        raise ValueError('Audit capability socket requires bound run/workspace metadata')
+    expected_workspace_key = hashlib.sha256(str(workspace).encode()).hexdigest()
+    if env['NOSH_AUDIT_WORKSPACE_KEY'] != expected_workspace_key:
+        raise ValueError('Audit capability workspace binding does not match the launch workspace')
+    info = source.lstat()
+    parent = source.parent.stat()
+    uid, gid = applied['binding']['uid'], applied['binding']['gid']
+    if (not stat.S_ISSOCK(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != uid or info.st_gid != gid
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or not source.parent.is_dir() or parent.st_uid != uid or parent.st_mode & 0o022
+            or within(source, workspace) or within(workspace, source)
+            or within(source, store.root) or within(store.root, source)):
+        raise ValueError('Audit capability must be a private runner-owned Unix socket')
+    return True
+
+
 def check_protected_tree(source):
     # Reject hard-link write aliases of protected configuration, and host IPC.
     candidates = [source]
@@ -423,9 +490,66 @@ def check_protected_tree(source):
             raise ValueError('Protected configuration must not contain symbolic links')
 
 
+def codex_mount_contract(config, workspace, uid, binds):
+    """Recompile the host manifest, or verify the host-owned guest projection."""
+    labels = config.get('Labels') or {}
+    env = dict(entry.split('=', 1) for entry in config.get('Env', []) if '=' in entry)
+    values = {key.removeprefix(codex_launch.PREFIX): value for key, value in labels.items()
+              if key.startswith(codex_launch.PREFIX) and key != codex_launch.GATE_LABEL}
+    manifest = None
+    if values:
+        if (values.get('version') != '3' or not all(values.get(key) for key in
+                ('profile', 'host-home', 'target-home', 'generation', 'resources'))):
+            raise ValueError('Codex requires a complete version 3 profile manifest; recreate the container')
+        modes = values['resources'].split(',')
+        if len(modes) != 3:
+            raise ValueError('Invalid Codex resource modes')
+        manifest = codex_profile.policy(values['host-home'], values['profile'], workspace,
+            dict(zip(('skills', 'settings', 'plugins'), modes)), uid=uid,
+            target_home=values['target-home'])
+        if manifest['generation'] != values['generation']:
+            raise ValueError('Codex mount identity changed; recreate the workload')
+        resources = {(item['source'], item['target'], item['mode']) for item in manifest['resources']}
+        codex_home = str(Path(manifest['target_home']) / '.codex')
+        codex_profile.validate_binds(manifest, binds)
+    elif env.get('NOSH_CODEX_QEMU_PROJECTION'):
+        from nosh.runtime_pair import _qemu_projection
+        resources = set(_qemu_projection(config.get('Env', [])))
+        state = [entry for entry in resources if entry[0] == '/run/nosh-codex-state' and entry[2] == 'rw']
+        if len(state) != 1:
+            raise ValueError('QEMU Codex projection lacks its private state mount')
+        codex_home = state[0][1]
+        project_overlays = {str(Path(workspace) / name) for name in
+                            ('.codex', '.agents', 'AGENTS.md', 'AGENTS.override.md')}
+        for bind in binds:
+            entry = tuple(bind.split(':'))
+            if entry in resources:
+                continue
+            if (len(entry) == 3 and entry[0] == entry[1]
+                    and (entry[0] == str(workspace) or (entry[0] in project_overlays and entry[2] == 'ro'))):
+                continue
+            if len(entry) != 3:
+                raise ValueError('Invalid projected Codex bind')
+            source, target = Path(entry[0]), Path(entry[1])
+            if any(within(source, Path(s)) or within(Path(s), source)
+                   or within(target, Path(t)) or within(Path(t), target) for s, t, _ in resources):
+                raise ValueError('Additional mount aliases the QEMU Codex projection')
+    else:
+        return None
+    actual = [tuple(value.split(':')) for value in binds]
+    if len({entry[1] for entry in actual}) != len(actual):
+        raise ValueError('Duplicate Codex container mount destination')
+    if not resources.issubset(set(actual)):
+        raise ValueError('Codex mounts differ from the protected resource manifest')
+    if env.get('CODEX_HOME') != codex_home:
+        raise ValueError('CODEX_HOME differs from the protected resource manifest')
+    return resources
+
+
 def adapt_spec(spec, workspace, mode=None, store=None):
     store = store or Store()
-    workload = spec.get('Labels', {}).get('io.notty.guard.workload', 'dev')
+    labels = spec.get('Labels', {})
+    workload = labels.get('io.notty.guard.workload', labels.get('io.notty.setup.workload', 'dev'))
     applied = store.load(workspace, workload)
     if not applied:
         if mode:
@@ -446,10 +570,14 @@ def adapt_spec(spec, workspace, mode=None, store=None):
     state = canonical(applied['runtime'])
     revision = canonical(applied['directory'])
     env = dict(entry.split('=', 1) for entry in spec.get('Env', []) if '=' in entry)
+    if 'NOSH_AUDIT_PRODUCER_TOKEN' in env:
+        raise ValueError('Host audit producer token cannot enter a runner environment')
+    labels = spec.setdefault('Labels', {})
     if any(value for key, value in env.items() if key.startswith('LD_') or key in ('BASH_ENV', 'ENV')):
         raise ValueError('Loader and shell startup injection variables are incompatible with the release gate')
     old_codex = env.get('CODEX_HOME')
-    binds, codex_source = [], None
+    codex_mounts = codex_mount_contract(spec, workspace, applied['binding']['uid'], host.get('Binds', []))
+    binds, codex_source, audit_socket_seen = [], None, False
     for value in host.get('Binds', []):
         fields = value.split(':')
         if len(fields) != 3 or fields[2] not in ('ro', 'rw'):
@@ -457,27 +585,46 @@ def adapt_spec(spec, workspace, mode=None, store=None):
         source, target = canonical(fields[0]), Path(fields[1])
         if not target.is_absolute() or '..' in target.parts:
             raise ValueError('Invalid container mount destination')
+        audit_socket = target == AUDIT_SOCKET_TARGET
         if (within(source, store.root) or within(store.root, source)
-                or any(within(target, Path(protected)) or within(Path(protected), target)
-                       for protected in PROTECTED_TARGETS)):
+                or (not audit_socket and any(
+                    within(target, Path(protected)) or within(Path(protected), target)
+                    for protected in PROTECTED_TARGETS))):
             raise ValueError('A mount overlaps protected policy, runtime, gate, or system paths')
-        if not source.exists() or source.is_socket() or source.is_char_device() or source.is_block_device():
+        if audit_socket:
+            validate_audit_socket_bind(
+                source, target, fields[2], env, labels, applied, workspace, store)
+            audit_socket_seen = True
+        elif not source.exists() or source.is_socket() or source.is_char_device() or source.is_block_device():
             raise ValueError('Host control sockets and devices cannot be mounted')
-        assert_no_submounts(source)
-        check_no_host_ipc(source)
+        if not audit_socket:
+            assert_no_submounts(source)
+            check_no_host_ipc(source)
         if str(target) == old_codex:
             codex_source = source
         access = 'rw' if source == workspace and target == workspace and mode == 'implementation' else 'ro'
+        if codex_mounts and tuple(fields) in codex_mounts:
+            access = fields[2]
         if str(target) == env.get('NOTTY_AUTH_STATE_DIR'):
             check_auth_state(source, workspace, applied)
             access = 'rw'
         binds.append(f'{source}:{target}:{access}')
+    audit_metadata = (
+        labels.get(AUDIT_TRANSPORT_LABEL) is not None
+        or any(key in env for key in (
+            'NOSH_AUDIT_SOCKET', 'NOSH_AUDIT_RUN_ID',
+            'NOSH_AUDIT_WORKSPACE_KEY', 'NOSH_AUDIT_REQUIRED'))
+    )
+    if audit_metadata != audit_socket_seen:
+        raise ValueError('Audit capability metadata and socket mount must be supplied together')
     if not any(value.split(':')[:2] == [str(workspace), str(workspace)] for value in binds):
         raise ValueError('Workspace bind is missing')
-    binds.extend([f'{revision}:{DESTINATION}:ro', f'{state / "codex"}:{RUNTIME}/codex:rw'])
+    binds.append(f'{revision}:{DESTINATION}:ro')
     # Isolated Codex state, with existing credentials/settings mounted read-only.
     protected_names = set()
-    if codex_source:
+    if not codex_mounts:
+        binds.append(f'{state / "codex"}:{RUNTIME}/codex:rw')
+    if codex_source and not codex_mounts:
         names = ['auth.json', 'config.toml', 'AGENTS.md', 'AGENTS.override.md', 'rules', 'skills', 'plugins', 'prompts', 'hooks.json']
         names += [p.name for p in codex_source.glob('*.config.toml')]
         for name in dict.fromkeys(names):
@@ -489,7 +636,7 @@ def adapt_spec(spec, workspace, mode=None, store=None):
                 binds.append(f'{source}:{RUNTIME}/codex/{name}:ro')
                 protected_names.add(name)
     for name in ('auth.json', 'config.toml'):
-        if name not in protected_names:
+        if not codex_mounts and name not in protected_names:
             binds.append(f'{revision / ("empty-" + name)}:{RUNTIME}/codex/{name}:ro')
     # Protect existing project agent configuration from implementation writes.
     for name in ('.codex', '.agents', 'AGENTS.md', 'AGENTS.override.md'):
@@ -515,13 +662,15 @@ def adapt_spec(spec, workspace, mode=None, store=None):
     home = env.get('HOME')
     if home and re.fullmatch(r'/home/[^/]+', home) and not any(within(Path(home), Path(value.split(':')[1])) for value in binds):
         host['Tmpfs'][home] = f'rw,nosuid,nodev,noexec,size=67108864,mode=0700,uid={uid},gid={gid}'
-    env.update({'CODEX_HOME': RUNTIME + '/codex', 'NOSH_TOOL_MODE': mode,
+    env.update({'CODEX_HOME': old_codex if codex_mounts else RUNTIME + '/codex', 'NOSH_TOOL_MODE': mode,
                 'NOSH_TOOL_POLICY': DESTINATION + '/environment-policy.json',
                 'NOSH_TOOL_POLICY_REVISION': applied['revision']})
     spec['Env'] = [f'{key}={value}' for key, value in env.items()]
     spec.setdefault('Labels', {}).update({LABEL + 'revision': applied['revision'], LABEL + 'mode': mode,
                                          LABEL + 'scope': 'container-filesystem'})
     spec['Labels'][LABEL + 'mount-digest'] = digest(encoded(sorted(binds)))
+    if codex_mounts:
+        codex_mount_contract(spec, workspace, uid, binds)
     return spec
 
 
@@ -546,10 +695,11 @@ def verify_live_mounts(inspected):
             raise ValueError('Live bind identity differs from the approved host source')
 
 
-def verify_container(inspected, workspace, mode=None, store=None):
+def verify_container(inspected, workspace, mode=None, store=None, *, pair_mounts=None):
     store = store or Store()
     labels = inspected.get('Config', {}).get('Labels') or {}
-    active = store.load(workspace, labels.get('io.notty.guard.workload', 'dev'))
+    workload = labels.get('io.notty.guard.workload', labels.get('io.notty.setup.workload', 'dev'))
+    active = store.load(workspace, workload)
     revision = labels.get(LABEL + 'revision')
     if not active and not revision:
         if mode:
@@ -557,7 +707,8 @@ def verify_container(inspected, workspace, mode=None, store=None):
         return {'verified': False, 'enabled': False}
     if not revision:
         raise ValueError('Existing container predates the applied policy; recreate it')
-    applied = store.load(workspace, 'dev', revision)
+    inspected = http_inspection.verified_workload_projection(inspected)
+    applied = store.load(workspace, workload, revision)
     actual_mode = labels.get(LABEL + 'mode')
     if mode and mode != actual_mode:
         raise ValueError('Container mode differs; recreate explicitly to change modes')
@@ -573,7 +724,37 @@ def verify_container(inspected, workspace, mode=None, store=None):
             or inspected['Config'].get('User') != f"{applied['binding']['uid']}:{applied['binding']['gid']}"):
         raise ValueError('Container privileges do not match the approved environment')
     mounts = inspected.get('Mounts', [])
+    if pair_mounts is None and labels.get('io.notty.pair.role') == 'workload':
+        # Pair records are host-owned, outside all workload mounts. They bind
+        # the narrow socket exception to immutable container identity.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+        from nosh.runtime_pair import load_pair
+        record = load_pair(workdir=workspace, name=inspected.get('Name', '').removeprefix('/'))
+        if record['workloadId'] != inspected.get('Id') or record['pairId'] != labels.get('io.notty.pair.id'):
+            raise ValueError('Tool-policy pair identity differs from the host registry')
+        pair_mounts = (record.get('toolPolicy') or {}).get('pairMounts')
+    paired_writable_sources = set()
+    if pair_mounts is not None:
+        expected_modes = {'/run/notty-workload': True, '/run/notty-client': False, '/run/notty-collab': False}
+        if set(pair_mounts) != set(expected_modes) or labels.get('io.notty.pair.role') != 'workload':
+            raise ValueError('Invalid paired workload socket contract')
+        parents = set()
+        for destination, writable in expected_modes.items():
+            expected = pair_mounts[destination]
+            source = canonical(expected['source'])
+            parents.add(source.parent)
+            metadata = source.stat()
+            if (expected['writable'] is not writable or not source.is_dir()
+                    or metadata.st_uid != applied['binding']['uid'] or stat.S_IMODE(metadata.st_mode) != 0o700
+                    or not any(m.get('Type') == 'bind' and m.get('Source') == str(source)
+                               and m.get('Destination') == destination and m.get('RW') is writable for m in mounts)):
+                raise ValueError('Paired workload socket mount differs from the host contract')
+            if writable:
+                paired_writable_sources.add(source)
+        if len(parents) != 1:
+            raise ValueError('Paired workload sockets must share one host-owned lifecycle directory')
     live = sorted(f"{m['Source']}:{m['Destination']}:{'rw' if m['RW'] else 'ro'}" for m in mounts if m['Type'] == 'bind')
+    codex_mounts = codex_mount_contract(inspected['Config'], canonical(workspace), applied['binding']['uid'], live)
     if digest(encoded(live)) != labels.get(LABEL + 'mount-digest'):
         raise ValueError('Container mounts differ from the verified launch plan')
     policy = next((m for m in mounts if m['Destination'] == DESTINATION), None)
@@ -590,19 +771,43 @@ def verify_container(inspected, workspace, mode=None, store=None):
                for m in mounts if m['Type'] == 'bind'):
             raise ValueError('Scratch overlaps protected bind mounts')
     env = dict(entry.split('=', 1) for entry in inspected['Config'].get('Env', []) if '=' in entry)
+    if 'NOSH_AUDIT_PRODUCER_TOKEN' in env:
+        raise ValueError('Host audit producer token cannot enter a runner environment')
+    audit_mounts = [
+        mount for mount in mounts
+        if mount.get('Type') == 'bind' and mount.get('Destination') == str(AUDIT_SOCKET_TARGET)
+    ]
+    audit_metadata = (
+        labels.get(AUDIT_TRANSPORT_LABEL) is not None
+        or any(key in env for key in (
+            'NOSH_AUDIT_SOCKET', 'NOSH_AUDIT_RUN_ID',
+            'NOSH_AUDIT_WORKSPACE_KEY', 'NOSH_AUDIT_REQUIRED'))
+    )
+    if audit_metadata != (len(audit_mounts) == 1):
+        raise ValueError('Audit capability metadata and socket mount must be supplied together')
+    if audit_mounts:
+        mount = audit_mounts[0]
+        validate_audit_socket_bind(
+            canonical(mount['Source']), AUDIT_SOCKET_TARGET,
+            'rw' if mount['RW'] else 'ro', env, labels, applied,
+            canonical(workspace), store)
     for m in mounts:
         if m['Type'] == 'tmpfs' and m['Destination'] not in allowed_tmpfs:
             raise ValueError('Unexpected scratch mount')
         if m['Type'] not in ('bind', 'tmpfs'):
             raise ValueError('Unexpected anonymous or named writable volume')
         if m['Type'] == 'bind':
-            assert_no_submounts(m['Source'])
             source = canonical(m['Source'])
+            if Path(m['Destination']) != AUDIT_SOCKET_TARGET:
+                assert_no_submounts(m['Source'])
             if m['RW'] and m['Destination'] == env.get('NOTTY_AUTH_STATE_DIR'):
                 check_auth_state(source, canonical(workspace), applied)
                 continue
+            if codex_mounts and (m['Source'], m['Destination'], 'rw' if m['RW'] else 'ro') in codex_mounts:
+                continue
             if m['RW'] and source not in (canonical(workspace) if actual_mode == 'implementation' else None,
-                                         Path(applied['runtime']) / 'codex', Path(applied['runtime']) / 'auth'):
+                                         Path(applied['runtime']) / 'codex' if not codex_mounts else None,
+                                         Path(applied['runtime']) / 'auth') and source not in paired_writable_sources:
                 raise ValueError('Unexpected writable host mount')
     verify_live_mounts(inspected)
     return {'verified': True, 'enabled': True, 'revision': revision, 'mode': actual_mode,
@@ -612,7 +817,12 @@ def verify_container(inspected, workspace, mode=None, store=None):
 def docker(*args, input_data=None):
     result = subprocess.run(['docker', *args], input=input_data, text=True, capture_output=True, timeout=60)
     if result.returncode:
-        raise ValueError('Docker operation failed: ' + result.stderr.strip())
+        raise LaunchDiagnostic('Docker operation failed',
+            found=[f'Operation: {args[0] if args else "unknown"}; exit status: {result.returncode}',
+                   *result.stderr.strip().splitlines()[:20]],
+            why='Docker did not complete the requested operation; no successful launch is assumed.',
+            next_steps=['docker context show', 'docker info', 'docker ps -a'],
+            expected='Confirm daemon availability and any already-created container before retrying.')
     return result.stdout.strip()
 
 
@@ -622,35 +832,96 @@ def release_gate(container):
            'umask 022; : > /run/nosh-tool-policy-ready')
 
 
-def launch_container(arguments, workspace, mode=None, store=None):
+def policy_bind_mount(value):
+    fields = {}
+    aliases = {'src': 'source', 'dst': 'target', 'destination': 'target'}
+    for part in value.split(','):
+        name, separator, setting = part.partition('=')
+        name = aliases.get(name, name)
+        if name not in ('type', 'source', 'target', 'readonly') or name in fields:
+            raise ValueError('Unsupported or duplicate field in policy bind mount')
+        if name == 'readonly':
+            if separator and setting not in ('true', 'false'):
+                raise ValueError('Invalid readonly setting in policy bind mount')
+            fields[name] = not separator or setting == 'true'
+        else:
+            if not separator or not setting or any(character in setting for character in ':\n\r\0'):
+                raise ValueError('Invalid field in policy bind mount')
+            fields[name] = setting
+    if fields.get('type') != 'bind' or not fields.get('source') or not fields.get('target'):
+        raise ValueError('Policy mounts require an explicit bind source and target')
+    return f'{fields["source"]}:{fields["target"]}:' + ('ro' if fields.get('readonly') else 'rw')
+
+
+def launch_container(arguments, workspace, mode=None, store=None, inspection=None):
+    with launch_reservation(workspace):
+        if not inspection:
+            return _launch_container(arguments, workspace, mode=mode, store=store)
+        phase = next((v.split('=', 1)[1] for v in arguments if v.startswith(('io.notty.guard.workload=', 'io.notty.setup.workload='))), 'dev')
+        with http_inspection.prepared(inspection, workspace, phase) as receipt:
+            return _launch_container(arguments, workspace, mode=mode, store=store, inspection=receipt)
+
+
+def _launch_container(arguments, workspace, mode=None, store=None, inspection=None):
     store = store or Store()
-    workload = next((value.split('=', 1)[1] for value in arguments if value.startswith('io.notty.guard.workload=')), 'dev')
-    if not store.load(workspace, workload):
+    workload = next((value.split('=', 1)[1] for value in arguments
+                     if value.startswith(('io.notty.guard.workload=', 'io.notty.setup.workload='))), 'dev')
+    applied = store.load(workspace, workload)
+    if not applied:
         if mode:
             raise ValueError('No approved environment policy; run nosh tools apply first')
+        if any(value.startswith(('io.notty.codex.', 'NOSH_CODEX_QEMU_PROJECTION=')) for value in arguments):
+            if inspection:
+                return codex_launch.gated_launch(arguments, workspace, docker, inspection)
+            return codex_launch.gated_launch(arguments, workspace, docker)
+        if inspection:
+            if arguments[:2] != ['run', '-d']:
+                raise ValueError('expected the detached Nosh runtime launcher')
+            identity = http_inspection.create_bound(inspection, lambda options: docker('create', '--pull=never', *options, *arguments[2:]),
+                                                     lambda cid: docker('rm', cid))
+            try:
+                docker('start', identity)
+            except BaseException:
+                docker('rm', '--force', identity)
+                raise
+            return identity
         return docker(*arguments)
     if not arguments or arguments[0] != 'run':
         raise ValueError('Expected Docker run arguments')
     spec = {'Env': [], 'Labels': {}, 'HostConfig': {'Binds': []}}
     options, name, index = [], None, 1
     while index < len(arguments) and arguments[index].startswith('-'):
-        flag = arguments[index]
-        if flag in ('-d', '--detach', '--init'):
-            if flag == '--init': options.append(flag)
+        flag, separator, value = arguments[index].partition('=')
+        if flag in ('-d', '--detach', '--init', '--rm', '-i', '-t', '-it', '--interactive', '--tty', '--read-only') and not separator:
+            if flag not in ('-d', '--detach', '--read-only'): options.append(flag)
             index += 1
             continue
-        if flag not in ('--name', '--hostname', '--workdir', '-v', '--volume', '-e', '--env', '--label', '--network', '-p', '--publish'):
+        if flag not in ('--name', '--hostname', '--workdir', '-w', '-v', '--volume', '--mount',
+                        '-e', '--env', '--label', '--network', '-p', '--publish', '--user', '-u'):
             raise ValueError('Unsupported Docker option with environment policy: ' + flag)
-        value = arguments[index + 1]
-        index += 2
+        if not separator:
+            index += 1
+            if index >= len(arguments):
+                raise ValueError('Missing Docker option value: ' + flag)
+            value = arguments[index]
+        index += 1
         if flag in ('-v', '--volume'):
             spec['HostConfig']['Binds'].append(value + ':rw' if value.count(':') == 1 else value)
+        elif flag == '--mount':
+            spec['HostConfig']['Binds'].append(policy_bind_mount(value))
         elif flag in ('-e', '--env'):
             if '=' not in value: raise ValueError('Explicit environment values are required')
             spec['Env'].append(value)
         elif flag == '--label':
+            if '=' not in value:
+                raise ValueError('Explicit label values are required')
             key, val = value.split('=', 1)
+            if key in spec['Labels']:
+                raise ValueError('Duplicate Docker label')
             spec['Labels'][key] = val
+        elif flag in ('--user', '-u'):
+            if value != f"{applied['binding']['uid']}:{applied['binding']['gid']}":
+                raise ValueError('Docker user must match the applied policy workspace owner')
         else:
             options.extend((flag, value))
             if flag == '--name': name = value
@@ -663,6 +934,9 @@ def launch_container(arguments, workspace, mode=None, store=None):
         raise ValueError('Policy-enabled ordinary startup requires an image without implicit volumes or an entrypoint')
     spec['Env'] = [*(config.get('Env') or []), *spec['Env']]
     spec = adapt_spec(spec, workspace, mode, store)
+    if (any(key.startswith(codex_launch.PREFIX) for key in spec['Labels'])
+            or any(value.startswith('NOSH_CODEX_QEMU_PROJECTION=') for value in spec['Env'])):
+        spec['Labels'][codex_launch.GATE_LABEL] = '1'
     host = spec['HostConfig']
     create = ['create', *options, '--no-healthcheck', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
               '--user', spec['User'], '--pids-limit', str(host['PidsLimit']), '--entrypoint', '/bin/sh']
@@ -672,7 +946,11 @@ def launch_container(arguments, workspace, mode=None, store=None):
     for key, value in host['Tmpfs'].items(): create.extend(('--tmpfs', key + ':' + value))
     gate = 'while [ ! -f /run/nosh-tool-policy-ready ]; do /bin/sleep 0.1; done; exec "$@"'
     create.extend((image, '-c', gate, 'nosh-policy-gate', *(command or config.get('Cmd') or ['/bin/sh'])))
-    container = docker(*create)
+    if inspection:
+        container = http_inspection.create_bound(inspection, lambda options: docker('create', '--pull=never', *options, *create[1:]),
+                                                 lambda cid: docker('rm', cid))
+    else:
+        container = docker(*create)
     try:
         docker('start', container)
         verify_container(json.loads(docker('inspect', container))[0], workspace, mode, store)
@@ -685,7 +963,7 @@ def launch_container(arguments, workspace, mode=None, store=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('check', 'apply', 'status', 'rollback', 'spec', 'verify', 'verify-spec', 'launch'))
+    parser.add_argument('command', choices=('check', 'apply', 'status', 'rollback', 'spec', 'verify', 'verify-spec', 'launch', 'deactivate'))
     parser.add_argument('--review', type=Path)
     parser.add_argument('--workdir', required=True, type=Path)
     parser.add_argument('--workload', default='dev', choices=('dev', 'run'))
@@ -694,14 +972,19 @@ def main(argv=None):
     parser.add_argument('--tool-mode', choices=('read-only', 'implementation'))
     parser.add_argument('--container')
     parser.add_argument('--yes', action='store_true')
+    parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--release', action='store_true')
+    parser.add_argument('--inspection-json', type=json.loads)
+    parser.add_argument('--guard-pair-mounts', action='store_true')
     raw = list(sys.argv[1:] if argv is None else argv)
     launch_args = raw[raw.index('--') + 1:] if '--' in raw else []
     args = parser.parse_args(raw[:raw.index('--')] if '--' in raw else raw)
     try:
         store = Store()
-        if args.command in ('check', 'apply'):
+        if args.command == 'deactivate':
+            result = store.deactivate(args.workdir, args.workload, args.dry_run)
+        elif args.command in ('check', 'apply'):
             if not args.review:
                 raise ValueError('--review is required')
             environment, data, revision = check_review(args.review, args.workdir, args.workload, args.policy_digest)
@@ -725,10 +1008,18 @@ def main(argv=None):
             data = read_file(Path(old['directory']) / 'environment-policy.json', 0)
             result = store.activate(args.workdir, old['environment'], data, old['revision'])
         elif args.command == 'launch':
-            print(launch_container(launch_args, args.workdir, args.tool_mode, store))
+            print(launch_container(launch_args, args.workdir, args.tool_mode, store, args.inspection_json))
             return 0
         elif args.command == 'verify-spec':
-            result = verify_container(json.load(sys.stdin), args.workdir, args.tool_mode, store)
+            document = json.load(sys.stdin)
+            if args.guard_pair_mounts:
+                if (not isinstance(document, dict) or set(document) != {'container', 'pairMounts'}
+                        or document['container'].get('Config', {}).get('Labels', {}).get('io.notty.guard.managed') != 'true'):
+                    raise ValueError('Guard pair verification requires a managed-container envelope')
+                result = verify_container(document['container'], args.workdir, args.tool_mode, store,
+                                          pair_mounts=document['pairMounts'])
+            else:
+                result = verify_container(document, args.workdir, args.tool_mode, store)
         elif args.command == 'spec':
             result = adapt_spec(json.load(sys.stdin), args.workdir, args.tool_mode, store)
         elif args.command == 'verify':
@@ -747,7 +1038,12 @@ def main(argv=None):
         print(json.dumps(result, separators=(',', ':')))
         return 0
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError, EOFError) as error:
-        print('nosh tools: ' + str(error), file=sys.stderr)
+        diagnostic = describe(error, operation='Nosh tools ' + args.command,
+            next_steps=[shlex.join(['nosh', 'tools', 'status', '--workdir', str(args.workdir)]), 'docker ps -a'])
+        if args.command == 'launch' and os.environ.get('NOSH_LAUNCH_DIAGNOSTIC_JSON') == '1':
+            print(json.dumps(diagnostic.to_dict()), file=sys.stderr)
+        else:
+            emit(diagnostic)
         return 1
 
 

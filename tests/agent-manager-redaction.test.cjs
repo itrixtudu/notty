@@ -20,3 +20,20 @@ test('terminal context redaction covers compound environment keys and auth heade
   assert.match(redacted, /--token \[redacted\]/);
   assert.match(redacted, /ordinary output remains visible/);
 });
+
+test('command agents resolve default and relative cwd in the workload runtime', async t => {
+  const broker = require('../lib/workloadBrokerClient.cjs');
+  const { resolveAgentWorkingDirectory } = await import('../lib/agentManager.js');
+  const requests = [];
+  t.mock.method(broker, 'enabled', () => true);
+  t.mock.method(broker, 'requestSync', operation => {
+    requests.push(operation);
+    return { cwd: '/image/application' };
+  });
+  assert.equal(resolveAgentWorkingDirectory(), '/image/application');
+  assert.equal(resolveAgentWorkingDirectory('packages/worker'), '/image/application/packages/worker');
+  assert.equal(resolveAgentWorkingDirectory('/custom/jobs'), '/custom/jobs');
+  assert.deepEqual(requests, ['health', 'health']);
+  t.mock.method(broker, 'requestSync', () => ({ cwd: 'relative-invalid' }));
+  assert.throws(() => resolveAgentWorkingDirectory(), /absolute working directory/);
+});

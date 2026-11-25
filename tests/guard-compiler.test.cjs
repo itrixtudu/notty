@@ -251,6 +251,7 @@ function writeAuditRun(root, runId, options = {}) {
       containerName: TEST_CONTAINER.name,
       image: TEST_CONTAINER.image,
       imageDigest: options.imageDigest || TEST_IMAGE_DIGEST,
+      ...(options.pairSubject || {}),
     },
     startedAt: '2026-07-25T12:00:00.000Z',
     endedAt: '2026-07-25T12:05:00.000Z',
@@ -265,6 +266,42 @@ function writeAuditRun(root, runId, options = {}) {
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   return manifestPath;
 }
+
+test('native pair evidence retains exact role authority and rejects mixed or substituted inputs', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-pair-evidence-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { servicePairDigest } = await import('../lib/guard/service-pair.js');
+  const { compileGuardProfile, loadEvidenceInputs } = await loadGuard();
+  const resources = { memoryBytes: 1073741824, nanoCpus: 500000000, pids: 128, tmpBytes: 134217728 };
+  const policy = { schemaVersion: 1, boundary: 'nosh-unix-pair-v1', workload: 'dev',
+    workspace: { key: 'c'.repeat(64), dev: '1', ino: '2' },
+    roles: { workload: { imageDigest: TEST_IMAGE_DIGEST, command: ['sh'],
+      workingDirectory: '/workspace', resources }, service: { imageDigest: TEST_IMAGE_DIGEST,
+      services: ['collab'], resources } } };
+  const subject = role => ({ roleBinding: { role, pairDigest: servicePairDigest(policy) },
+    servicePairPolicy: policy, agentMounts: [] });
+  const service = writeAuditRun(root, 'service-learn', { mode: 'learn', pairSubject: subject('service') });
+  const workload = writeAuditRun(root, 'workload-learn', { mode: 'learn', pairSubject: subject('workload') });
+  const standalone = writeAuditRun(root, 'standalone-learn', { mode: 'learn' });
+  const loaded = await loadEvidenceInputs([service]);
+  const compiled = compileGuardProfile(loaded.records, { runProvenance: loaded.runProvenance,
+    ingestion: loaded.ingestion });
+  assert.deepEqual(compiled.profile.spec.target.roleBinding, subject('service').roleBinding);
+  assert.deepEqual(compiled.profile.spec.target.servicePairPolicy, policy);
+  assert.deepEqual(compiled.artifacts.docker.content.spec.roleBinding, subject('service').roleBinding);
+  assert.equal(compiled.artifacts.docker.status, 'candidate');
+  assert.equal(compiled.artifacts.docker.content.spec.bindMounts.some(mount => mount.source === '{workdir}'), false);
+  await assert.rejects(loadEvidenceInputs([service, workload]), /exact service-pair role/);
+  await assert.rejects(loadEvidenceInputs([service, standalone]), /exact service-pair role/);
+  assert.throws(() => compileGuardProfile(loaded.records, { runProvenance: loaded.runProvenance,
+    role: 'workload' }), /requested profile role/);
+  assert.throws(() => compileGuardProfile(loaded.records, { runProvenance: loaded.runProvenance,
+    imageDigest: `sha256:${'d'.repeat(64)}` }), /role, policy digest, and image/);
+  const corrupted = JSON.parse(fs.readFileSync(service, 'utf8'));
+  corrupted.subject.servicePairPolicy.roles.service.resources.pids += 1;
+  fs.writeFileSync(service, JSON.stringify(corrupted));
+  await assert.rejects(loadEvidenceInputs([service]), /role, policy digest, and image/);
+});
 
 function replaceManifestSourceRecords(manifestPath, sourceName, records) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));

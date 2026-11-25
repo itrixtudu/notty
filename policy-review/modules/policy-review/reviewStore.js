@@ -3,6 +3,7 @@ import { createContext, createElement, useContext, useMemo, useReducer } from 'r
 import { createSampleSemanticGraph, POLICY_REVIEW_TARGETS } from './semanticGraph';
 import { createTimelineProjection, TIMELINE_DOMAINS } from './timelineProjection';
 import { validateReviewDraft } from './savedReview';
+import { mixedNetworkChoice } from './networkChoice';
 
 const PolicyReviewContext = createContext(null);
 
@@ -101,6 +102,7 @@ const selectAuthorityVariant = (state, proposalId, rationale = '') => {
                 : `Rejected as an alternative to selected proposal ${proposalId}.`,
         };
     }
+    if (mixedNetworkChoice(state.graph.proposals, decisions)) return state;
     return { ...state, decisions };
 };
 
@@ -339,6 +341,8 @@ export const policyReviewReducer = (state, action) => {
                 return state;
             }
             if (action.disposition === 'accept') {
+                if (mixedNetworkChoice(state.graph.proposals, { ...state.decisions,
+                    [action.proposalId]: { disposition: 'accept' } })) return state;
                 const proposal = state.graph.proposals.find(
                     candidate => candidate.id === action.proposalId,
                 );
@@ -364,6 +368,27 @@ export const policyReviewReducer = (state, action) => {
             return selectAuthorityVariant(state, action.proposalId, action.rationale);
         case 'REJECT_AUTHORITY_GROUP':
             return rejectAuthorityGroup(state, action.authorityGroupId);
+        case 'SELECT_NETWORK_MODE': {
+            if (!['', 'observed-ip', 'managed-dns'].includes(action.mode)) return state;
+            const group = state.graph.proposals.filter(proposal =>
+                proposal.networkChoiceGroupId === action.groupId);
+            if (!group.length || (action.mode && !group.some(proposal => proposal.networkChoiceMode === action.mode))) return state;
+            const decisions = { ...state.decisions };
+            for (const proposal of group) {
+                const selected = proposal.networkChoiceMode === action.mode;
+                decisions[proposal.id] = {
+                    ...decisions[proposal.id],
+                    disposition: !action.mode ? 'needs-review' : !selected ? 'reject'
+                        : action.mode === 'managed-dns' ? 'accept' : 'needs-review',
+                    rationale: !action.mode ? '' : selected
+                        ? action.mode === 'managed-dns'
+                            ? 'Trust this exact hostname through the target managed resolver, including future addresses.'
+                            : ''
+                        : `Excluded alternative to the selected ${action.mode} addressing mode.`,
+                };
+            }
+            return { ...state, decisions };
+        }
         case 'SET_BULK_PROPOSAL_DECISION': {
             if (!PROPOSAL_DISPOSITIONS.has(action.disposition)) {
                 return state;
@@ -400,6 +425,7 @@ export const policyReviewReducer = (state, action) => {
                     rationale,
                 };
             });
+            if (mixedNetworkChoice(state.graph.proposals, decisions)) return state;
             return {
                 ...state,
                 decisions,

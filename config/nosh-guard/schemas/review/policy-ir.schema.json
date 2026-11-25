@@ -41,6 +41,10 @@
     "rule": {
       "type": "object",
       "required": ["id", "proposalId", "scopeClass", "domain", "subjectId", "effect", "evidenceRefs", "decisionRefs"],
+      "dependentRequired": {
+        "networkChoiceGroupId": ["networkChoiceMode"],
+        "networkChoiceMode": ["networkChoiceGroupId"]
+      },
       "properties": {
         "id": { "$ref": "common.schema.json#/$defs/stableId" },
         "proposalId": { "$ref": "common.schema.json#/$defs/stableId" },
@@ -54,6 +58,8 @@
         "operation": { "$ref": "common.schema.json#/$defs/safeToken" },
         "constraints": { "$ref": "common.schema.json#/$defs/jsonObject" },
         "http": { "$ref": "common.schema.json#/$defs/httpIntent" },
+        "networkChoiceGroupId": { "$ref": "common.schema.json#/$defs/stableId" },
+        "networkChoiceMode": { "enum": ["observed-ip", "managed-dns"] },
         "authorityGroupId": { "$ref": "common.schema.json#/$defs/stableId" },
         "assurance": { "$ref": "graph-record.schema.json#/$defs/httpAssurance" },
         "evidenceRefs": {

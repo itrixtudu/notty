@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remember a verified tooling or review UI image without replacing other settings."""
+"""Remember a verified tooling image without replacing other settings."""
 import argparse
 import os
 from pathlib import Path
@@ -20,7 +20,7 @@ def configuration_identity(info):
 
 
 def save_tooling(filename, image, setting='NOSH_POLICY_TOOLING_IMAGE', expected_image=None):
-    if setting not in ('NOSH_POLICY_TOOLING_IMAGE', 'NOSH_POLICY_REVIEW_UI_IMAGE'):
+    if setting not in ('NOSH_POLICY_TOOLING_IMAGE',):
         raise ValueError('unknown image configuration setting')
     if not re.fullmatch(r'sha256:[a-f0-9]{64}', image):
         raise ValueError('tooling must be an exact local image ID')
@@ -46,7 +46,7 @@ def save_tooling(filename, image, setting='NOSH_POLICY_TOOLING_IMAGE', expected_
             before = configuration_identity(info)
             lines = stream.read(65537).splitlines()
     values = {}
-    known = {'SCHEMA_VERSION', 'NOSH_POLICY_TOOLING_IMAGE', 'NOSH_POLICY_REVIEW_UI_IMAGE'}
+    known = {'SCHEMA_VERSION', 'NOSH_POLICY_TOOLING_IMAGE'}
     for line in lines:
         if not line or line.startswith('#'):
             continue
@@ -67,7 +67,7 @@ def save_tooling(filename, image, setting='NOSH_POLICY_TOOLING_IMAGE', expected_
     updated = [prefix + image if line.startswith(prefix) else line for line in lines]
     if 'SCHEMA_VERSION' not in values:
         updated.insert(0, 'SCHEMA_VERSION=1')
-    for key in ('NOSH_POLICY_TOOLING_IMAGE', 'NOSH_POLICY_REVIEW_UI_IMAGE'):
+    for key in ('NOSH_POLICY_TOOLING_IMAGE',):
         if key not in values:
             updated.append(key + '=' + (image if key == setting else ''))
     contents = '\n'.join(updated) + '\n'

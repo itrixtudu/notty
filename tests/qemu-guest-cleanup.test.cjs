@@ -11,10 +11,37 @@ const guestSource = fs.readFileSync(path.join(__dirname, '../scripts/qemu/guest.
 const cleanupFunction = guestSource.match(/^cleanup_guest\(\) \{[\s\S]*?^\}/m)?.[0];
 assert.ok(cleanupFunction, 'guest cleanup function must be available');
 
+test('QEMU installs and verifies baseline and candidate bundles at one explicit prefix', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'notty-qemu-prefix-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const bundle = path.join(directory, 'bundle/fixture/install.sh');
+  fs.mkdirSync(path.dirname(bundle), { recursive: true });
+  fs.writeFileSync(bundle, '');
+  fs.writeFileSync(path.join(directory, 'installer-path'), `${bundle}\n`);
+  const installer = guestSource.match(/^installer\(\) \{[\s\S]*?^\}/m)?.[0];
+  const prefix = guestSource.match(/^GUARD_PREFIX=.*$/m)?.[0];
+  assert.ok(installer && prefix);
+  const result = spawnSync('bash', ['-s'], {
+    input: `set -euo pipefail\nSTATE="$FIXTURE_STATE"\n${prefix}\n`
+      + 'fail() { exit 1; }\nsudo() { printf "%s\\n" "$@"; }\n'
+      + `${installer}\ninstaller install --enable-now\ninstaller verify --deep\ninstaller uninstall\n`,
+    encoding: 'utf8', env: { ...process.env, FIXTURE_STATE: directory }, timeout: 5000,
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.stdout.trim().split('\n'), [
+    '-n', 'bash', bundle, 'install', '--enable-now', '--prefix', '/opt/notty',
+    '-n', 'bash', bundle, 'verify', '--deep', '--prefix', '/opt/notty',
+    '-n', 'bash', bundle, 'uninstall', '--prefix', '/opt/notty',
+  ]);
+});
+
 function cleanupFixture(t, behavior) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'notty-qemu-cleanup-'));
   const configDirectory = path.join(directory, 'etc/nosh-guard');
   fs.mkdirSync(configDirectory, { recursive: true });
+  const guard = path.join(directory, 'opt/notty/bin/nosh-guard');
+  fs.mkdirSync(path.dirname(guard), { recursive: true });
+  fs.writeFileSync(guard, 'installed launcher\n');
   if (behavior !== 'missing-before') {
     fs.writeFileSync(path.join(configDirectory, 'adapters.json'), '{}\n', { mode: 0o640 });
   }
@@ -39,7 +66,7 @@ function cleanupFixture(t, behavior) {
 
   let cleanup = cleanupFunction;
   for (const systemPath of [
-    '/etc/nosh-guard', '/var/lib/nosh-guard', '/usr/local/bin/nosh-guard',
+    '/etc/nosh-guard', '/var/lib/nosh-guard',
     '/run/nosh-guardd.sock', '/sys/fs/bpf/nosh-guard',
   ]) {
     cleanup = cleanup.replaceAll(systemPath, `${directory}${systemPath}`);
@@ -50,6 +77,7 @@ set -Eeuo pipefail
 REV=fixture-revision
 CONFIG="$FIXTURE_ROOT/etc/nosh-guard"
 STATE="$FIXTURE_ROOT/var/lib/nosh-guard"
+GUARD="$FIXTURE_ROOT/opt/notty/bin/nosh-guard"
 [[ ! -f "$CONFIG/adapters.json" ]] || { echo 'fixture has unexpected directory access' >&2; exit 90; }
 fail() { printf 'FAILED: %s\n' "$*" >&2; exit 1; }
 record() { printf 'record %s %s\n' "$1" "$2"; }
@@ -87,6 +115,7 @@ installer() {
   chmod 0700 "$CONFIG"
   case "$*" in
     uninstall)
+      if [[ $FIXTURE_BEHAVIOR != leave-launcher ]]; then rm "$GUARD"; fi
       if [[ $FIXTURE_BEHAVIOR == remove-preserved ]]; then rm "$CONFIG/adapters.json"; fi ;;
     'install --enable-now --deep-verify')
       printf '{}\n' >"$CONFIG/adapters.json" ;;
@@ -121,6 +150,13 @@ test('QEMU cleanup rejects config removed by ordinary uninstall', (t) => {
   const result = cleanupFixture(t, 'remove-preserved');
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /uninstall removed preserved configuration/);
+  assert.doesNotMatch(result.stdout, /uninstall-preserves-state passed/);
+});
+
+test('QEMU cleanup rejects a launcher left in the installed prefix', (t) => {
+  const result = cleanupFixture(t, 'leave-launcher');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /uninstall left Guard launcher/);
   assert.doesNotMatch(result.stdout, /uninstall-preserves-state passed/);
 });
 

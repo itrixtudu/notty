@@ -2,15 +2,17 @@
 'use strict';
 
 const { randomUUID } = require('crypto');
-const childProcess = require('child_process');
+const childProcess = require('./lib/workloadBrokerClient.cjs');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const process = require('process');
+const { defaultAuditClient } = require('./lib/auditClient.cjs');
 
 const {
     COLLAB_SESSION_MCP_SERVER,
     buildLaunchCommand,
+    createAsyncQueue,
     createConfigStore,
     createEventHub,
     createLaunchCatalog,
@@ -29,6 +31,9 @@ const {
 } = require('./lib/collab/index.cjs');
 const { createIrcTerminalUi } = require('./lib/collab/terminal-ui.cjs');
 const { createTelemetryStore } = require('./lib/collab/telemetry.cjs');
+const { createCapabilityStore, privateDirectory, denied, isOperator, requireChannel,
+    requirePane, validateHttpBoundary, authenticateRequest } = require('./lib/collab/capabilities.cjs');
+const { clientCredential, createCredentialFetch, credentialHeaders } = require('./lib/collab/credentials.cjs');
 const {
     childEnvironmentAssignments,
     sanitizeChildEnvironment,
@@ -51,20 +56,46 @@ function readEarlyCliOption(name) {
 const APP_ROOT = path.resolve(__dirname);
 const WORKSPACE_ROOT = path.resolve(readEarlyCliOption('workdir') || process.env.NOTTY_WORKDIR || process.cwd());
 const ROOT = WORKSPACE_ROOT;
-const AGENTS_DIR = path.join(ROOT, 'agents');
+const SERVICE_STATE_DIR = process.env.NOTTY_SERVICE_STATE_DIR;
+const COLLAB_DIR = path.join(SERVICE_STATE_DIR || '/nonexistent-notty-service-state', 'collab');
+const AGENTS_DIR = path.join(COLLAB_DIR, 'agents');
 const ACTIVE_DIR = path.join(AGENTS_DIR, 'active');
 const MSGS_DIR = path.join(AGENTS_DIR, 'msgs');
-const COLLAB_DIR = path.join(ROOT, 'collab', 'intragent');
 const CHANNELS_DIR = path.join(COLLAB_DIR, 'channels');
 const MANAGED_AGENTS_PATH = path.join(COLLAB_DIR, 'managed_agents.json');
 const MESSAGE_FEEDBACK_PATH = path.join(COLLAB_DIR, 'message_feedback.jsonl');
-const CONFIG_STORE = createConfigStore({ appRoot: APP_ROOT, workspaceRoot: WORKSPACE_ROOT });
-const EVENT_HUB = createEventHub();
+const AUDIT_REQUIRED = /^(?:1|true|yes|on)$/i.test(String(process.env.NOSH_AUDIT_REQUIRED || ''));
+const CONFIG_STORE = createConfigStore({ appRoot: APP_ROOT, workspaceRoot: WORKSPACE_ROOT,
+    userPath: path.join(COLLAB_DIR, 'user.templates.json'),
+    workspacePath: path.join(COLLAB_DIR, 'workspace.templates.json'),
+    workspaceInputPath: path.join(WORKSPACE_ROOT, '.notty', 'collab.json') });
+const EVENT_HUB = createEventHub({
+    onEmit: (event) => {
+        if (!/^(?:session|agent|config|catalog)\./.test(event.type) && event.type !== 'message.feedback') {
+            return null;
+        }
+        return defaultAuditClient.emit({
+            source: 'notty.collab.events',
+            eventType: `collab.${event.type}`,
+            sessionId: SESSION_MANAGER?.getSession()?.id || undefined,
+            traceId: event.id,
+            payload: event,
+        });
+    },
+    onEmitError: (error) => {
+        process.stderr.write(`[collab] event audit failed: ${error.message || String(error)}\n`);
+        if (AUDIT_REQUIRED) {
+            process.exitCode = 1;
+            setImmediate(() => process.exit(1));
+        }
+    },
+});
 const LAUNCH_CATALOG = createLaunchCatalog({
     appRoot: APP_ROOT,
     environment: sanitizeChildEnvironment(process.env),
 });
 let SESSION_MANAGER = null;
+let CAPABILITY_STORE = null;
 const TELEMETRY_STORE = createTelemetryStore({
     feedbackPath: MESSAGE_FEEDBACK_PATH,
     eventHub: EVENT_HUB,
@@ -105,9 +136,6 @@ const IRC_ROLE_COLOR = {
     human: '\x1b[97m',
 };
 
-ensureDir(MSGS_DIR);
-ensureDir(CHANNELS_DIR);
-
 const REGISTERED_MCP_AGENTS = new Map();
 const PENDING_AGENT_WORK = new Map();
 
@@ -143,7 +171,16 @@ function clearFileIfPresent(filePath) {
     return 1;
 }
 
-function resetCollabRuntimeState() {
+async function resetCollabRuntimeState() {
+    await defaultAuditClient.emit({
+        source: 'notty.collab',
+        eventType: 'collab.epoch.reset',
+        sessionId: SESSION_MANAGER?.getSession()?.id,
+        payload: {
+            workspaceRoot: WORKSPACE_ROOT,
+            scope: 'compatibility-projection',
+        },
+    });
     REGISTERED_MCP_AGENTS.clear();
     PENDING_AGENT_WORK.clear();
 
@@ -283,7 +320,7 @@ function getManagedAgentNudge(row) {
 
     return {
         kind: 'bootstrap',
-        body: `Use the configured collab MCP service, set your nickname to ${row.agent}, set_status("idle"), and call claim_pending() once. Read indicated messages and act only on explicit assignments. Otherwise end silently. If MCP is unavailable, report one failure and stop; do not explore or debug the service.`,
+        body: `Use the configured authenticated collab MCP service, set_status("idle"), and call claim_pending() once. Read indicated messages and act only on explicit assignments. Otherwise end silently. If MCP is unavailable, report one failure and stop; do not explore or debug the service.`,
     };
 }
 
@@ -353,8 +390,8 @@ function buildCreateAgentBootstrapPrompt(options) {
 
     return [
         `You are the ${role} agent for this tmux session.`,
-        `Use the collab MCP service at ${mcpUrl}.`,
-        `Your coordination channel is ${channel}. Use set_nickname() to set your nickname to ${agent}, then call set_status("idle") and wait for explicit instructions or a Notty pending-work nudge.`,
+        'Use the configured authenticated MCP bridge for Collab.',
+        `Your service-assigned identity is ${agent}; your coordination channel is ${channel}. Call set_status("idle") and wait for explicit instructions or a Notty pending-work nudge.`,
         'Do not call claim_pending(), read_messages(), or send_message() during startup. Do not poll, announce readiness, or invent work.',
     ].filter(Boolean).join(' ');
 }
@@ -425,6 +462,23 @@ function createManagedAgent(options = {}) {
             error.ollamaCatalogCleanupError = cleanupError;
         }
     };
+    if (!CAPABILITY_STORE) throw new Error('Managed agent launch requires the authenticated Collab daemon');
+    const issued = CAPABILITY_STORE.issue({ label: agent, role: 'agent', channels: [channel] });
+    const credentialDirectory = path.join(process.env.NOTTY_CLIENT_RUNTIME_DIR || '/run/notty-client', 'agents');
+    privateDirectory(credentialDirectory);
+    const credentialFile = path.join(credentialDirectory, `${issued.principal.id}.json`);
+    const collabSocket = process.env.NOTTY_COLLAB_SOCKET || '/run/notty-collab/mcp.sock';
+    try {
+        fs.writeFileSync(credentialFile, JSON.stringify({ token: issued.token, principalId: issued.principal.id,
+            url: new URL('/mcp', mcpUrl).toString(), socketPath: collabSocket }), { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+        CAPABILITY_STORE.revoke(issued.principal.id);
+        throw error;
+    }
+    const revokeFailedLaunch = () => {
+        CAPABILITY_STORE.revoke(issued.principal.id);
+        try { fs.unlinkSync(credentialFile); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    };
     let launchCommand;
     try {
         launchCommand = explicitCommand.length > 0
@@ -445,6 +499,8 @@ function createManagedAgent(options = {}) {
                 newSessionId: !options.resume && harness === 'claude' ? runtimeSessionId : '',
                 mcpUrl,
                 mcpServerName: COLLAB_SESSION_MCP_SERVER,
+                credentialFile,
+                collabSocket,
                 codexBin: options.codexBin || process.env.CODEX_BIN || 'codex',
                 agyBin: options.agyBin || process.env.AGY_BIN || 'agy',
                 claudeBin: options.claudeBin || process.env.CLAUDE_BIN || 'claude',
@@ -455,6 +511,7 @@ function createManagedAgent(options = {}) {
                 environment: childEnvironment,
             });
     } catch (error) {
+        revokeFailedLaunch();
         cleanupPreparedCatalog(error);
         throw error;
     }
@@ -470,12 +527,14 @@ function createManagedAgent(options = {}) {
             target,
             '--',
             'env',
-            '-i',
-            ...childEnvironmentAssignments(childEnvironment),
+            ...(childProcess.required() || childProcess.enabled()
+                ? [] : ['-i', ...Object.entries(childEnvironment).map(([key, value]) => `${key}=${value}`)]),
             `MYID=${agent}`,
             `COLLAB_AGENT_ID=${agent}`,
             `COLLAB_CHANNEL=${channel}`,
             `COLLAB_MCP_URL=${mcpUrl}`,
+            `COLLAB_CREDENTIAL_FILE=${credentialFile}`,
+            `NOTTY_COLLAB_SOCKET=${collabSocket}`,
             `COLLAB_ROLE=${role}`,
             `COLLAB_HARNESS=${harness}`,
             `COLLAB_BACKEND=${backend}`,
@@ -491,6 +550,7 @@ function createManagedAgent(options = {}) {
     );
 
     if (created.error) {
+        revokeFailedLaunch();
         if (!tmuxSessionExists(target)) {
             cleanupPreparedCatalog(created.error);
         } else if (ollamaProvider?.catalogPath) {
@@ -499,6 +559,7 @@ function createManagedAgent(options = {}) {
         throw created.error;
     }
     if (created.status !== 0) {
+        revokeFailedLaunch();
         const error = new Error((created.stderr || created.stdout || `tmux new-session failed (${created.status})`).trim());
         if (!tmuxSessionExists(target)) {
             cleanupPreparedCatalog(error);
@@ -529,6 +590,7 @@ function createManagedAgent(options = {}) {
                 : '',
         });
     } catch (error) {
+        revokeFailedLaunch();
         if (entry) {
             removeManagedAgent(agent);
         }
@@ -663,10 +725,11 @@ function removeManagedAgent(agent) {
 
     delete data[cleanAgent];
     writeManagedAgents(data);
+    CAPABILITY_STORE?.revokeByLabel(cleanAgent);
     return true;
 }
 
-function registerMcpAgentSession(sessionId, agent) {
+function registerMcpAgentSession(sessionId, agent, principal) {
     const cleanSessionId = sanitize(sessionId, '');
     const cleanAgent = sanitize(agent, '');
     if (!cleanSessionId || !cleanAgent) {
@@ -692,6 +755,7 @@ function registerMcpAgentSession(sessionId, agent) {
         ...current,
         sessionId: cleanSessionId,
         agent: cleanAgent,
+        principalId: principal?.id || null,
         updatedAt: now,
     });
     EVENT_HUB.emit('agent.registration', {
@@ -733,7 +797,8 @@ function clearAgentRuntime(agent) {
             });
         }
     }
-    PENDING_AGENT_WORK.delete(cleanAgent);
+    const principalId = CAPABILITY_STORE?.findByLabel(cleanAgent)?.id;
+    if (principalId) PENDING_AGENT_WORK.delete(principalId);
     EVENT_HUB.emit('agent.pending', { agent: cleanAgent, pending: getPendingSummary(cleanAgent) });
 }
 
@@ -792,7 +857,7 @@ function listRegisteredAgentIds() {
 }
 
 function getOrCreatePendingAgentWork(agent) {
-    const cleanAgent = sanitize(agent, '');
+    const cleanAgent = CAPABILITY_STORE?.findByLabel(sanitize(agent, ''))?.id || '';
     if (!cleanAgent) {
         return null;
     }
@@ -825,8 +890,10 @@ function markPendingDirectForAgent(agent) {
 }
 
 function markPendingChannelForAgent(agent, channel) {
-    const pending = getOrCreatePendingAgentWork(agent);
     const cleanChannel = sanitize(channel, '');
+    const principal = CAPABILITY_STORE?.findByLabel(agent);
+    if (!principal || (!isOperator(principal) && !principal.channels.includes(cleanChannel))) return;
+    const pending = getOrCreatePendingAgentWork(agent);
     if (!pending || !cleanChannel) {
         return;
     }
@@ -895,7 +962,7 @@ function nudgeManagedAgentIfNeeded(agent) {
 }
 
 function getPendingSummary(agent) {
-    const cleanAgent = sanitize(agent, '');
+    const cleanAgent = CAPABILITY_STORE?.findByLabel(sanitize(agent, ''))?.id || '';
     const pending = cleanAgent ? PENDING_AGENT_WORK.get(cleanAgent) : null;
     const channels = pending ? Array.from(pending.channels).sort() : [];
     return {
@@ -940,7 +1007,8 @@ function claimPendingForAgent(agent) {
     };
 
     if (cleanAgent) {
-        PENDING_AGENT_WORK.delete(cleanAgent);
+        const principalId = CAPABILITY_STORE?.findByLabel(cleanAgent)?.id;
+        if (principalId) PENDING_AGENT_WORK.delete(principalId);
         EVENT_HUB.emit('agent.pending', { agent: cleanAgent, pending: getPendingSummary(cleanAgent) });
     }
 
@@ -977,6 +1045,8 @@ function markPendingForRecord(record) {
         if (recipient === sender) {
             return;
         }
+        const principal = CAPABILITY_STORE?.findByLabel(recipient);
+        if (!principal || (!isOperator(principal) && !principal.channels.includes(record.channel))) return;
 
         markPendingDirectForAgent(recipient);
         nudgeManagedAgentIfNeeded(recipient);
@@ -1150,46 +1220,18 @@ const REMOTE_CLI_COMMANDS = new Set([
     'tmux-read',
 ]);
 
-main().catch((error) => {
+main().then(() => EVENT_HUB.flush()).catch((error) => {
     process.stderr.write(`${error && error.message ? error.message : String(error)}\n`);
     process.exitCode = 1;
 });
 
 async function main() {
-    const standalone = toBoolean(opts.standalone, false)
-        || toBoolean(process.env.NOTTY_COLLAB_STANDALONE, false);
-
-    if (!standalone && command === 'mirror') {
-        return await startRemoteMirror(opts);
+    if (toBoolean(opts.standalone, false) || toBoolean(opts.fresh, false)) {
+        fail('Standalone workspace state was removed; use the authenticated Collab service');
     }
-
-    if (!standalone && REMOTE_CLI_COMMANDS.has(command)) {
-        if (toBoolean(opts.fresh, false)) {
-            fail('--fresh is not valid for daemon-backed commands; stop the active session or use --standalone explicitly');
-        }
-        return await runRemoteCliCommand(command, opts);
-    }
-
-    if (command === 'irc' && !standalone) {
-        if (toBoolean(opts.fresh, false)) {
-            fail('--fresh is not valid for a daemon-backed IRC client; use --standalone explicitly for legacy local mode');
-        }
-        return await startRemoteIrc({
-            ...opts,
-            server: resolveRemoteDaemonUrl(opts),
-        });
-    }
-
-    if (command === 'mcp' && !standalone && toBoolean(opts.fresh, false)) {
-        fail('--fresh is not valid for a daemon-backed MCP proxy; use --standalone explicitly for legacy local mode');
-    }
-
-    if (toBoolean(opts.fresh, false) && (command === 'irc' || command === 'mcp')) {
-        const cleared = resetCollabRuntimeState();
-        process.stdout.write(
-            `fresh start: cleared active=${cleared.active} msgs=${cleared.msgs} channels=${cleared.channels} managed_agents=${cleared.managed_agents} feedback=${cleared.feedback}\n`,
-        );
-    }
+    if (command === 'mirror') return await startRemoteMirror(opts);
+    if (REMOTE_CLI_COMMANDS.has(command)) return await runRemoteCliCommand(command, opts);
+    if (command === 'irc') return await startRemoteIrc(opts);
 
     switch (command) {
         case 'msg':
@@ -1206,9 +1248,8 @@ async function main() {
         case 'managed-agents':
             return listManagedAgentsStatusCommand();
         case 'tail':
-            return tailChannel(opts);
         case 'watch':
-            return watchBus(opts);
+            fail('Direct workspace history access was removed; use authenticated read_messages or IRC');
         case 'mirror':
             return mirrorBus(opts);
         case 'join':
@@ -1247,7 +1288,7 @@ function resolveRemoteDaemonUrl(input = {}) {
         || input.url
         || input['mcp-url']
         || input.mcp_url
-        || defaultAgentMcpUrl(),
+        || clientCredential(input).url,
     ).trim();
     const parsed = new URL(value);
     if (parsed.protocol !== 'http:') {
@@ -1308,6 +1349,33 @@ function printRemoteCommandResult(commandName, result) {
 }
 
 async function runRemoteCliCommand(commandName, input) {
+    const toolNames = {
+        send: 'send_message', msg: 'send_message', join: 'send_message',
+        agents: 'list_agents', who: 'list_participants', channels: 'list_channels', list: 'list_channels',
+        'tmux-send': 'tmux_send', 'tmux-read': 'tmux_read',
+    };
+    if (toolNames[commandName]) {
+        const sdk = await loadMcpSdk();
+        const credential = clientCredential(input);
+        const client = new sdk.Client({ name: 'collab-cli', version: '1.0.0' });
+        const transport = new sdk.StreamableHTTPClientTransport(new URL(credential.url), {
+            fetch: createCredentialFetch(credential),
+        });
+        const params = remoteCommandInput(input);
+        if (params.enter !== undefined) params.enter = toBoolean(params.enter, false);
+        if (params.lines !== undefined) params.lines = toPositiveInt(params.lines, 80);
+        if (params['delay-ms'] !== undefined) params.delay_ms = toNonNegativeInt(params['delay-ms'], 200);
+        if (commandName === 'join') params.body = 'joined';
+        try {
+            await client.connect(transport);
+            const response = await client.callTool({ name: toolNames[commandName], arguments: params });
+            if (response.isError) throw new Error(response.content?.map(entry => entry.text || '').join('\n'));
+            process.stdout.write(`${response.content?.map(entry => entry.text || '').join('\n')}\n`);
+            return response;
+        } finally {
+            await client.close();
+        }
+    }
     const response = await requestRemoteJson(
         resolveRemoteDaemonUrl(input),
         'POST',
@@ -1475,8 +1543,8 @@ function formatUrlHost(value) {
     return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 }
 
-function sendMessage(input) {
-    const agentId = resolveAgentId(input, 'agent');
+async function sendMessage(input) {
+    const agentId = input.principal ? input.principal.label : resolveAgentId(input, 'agent');
     const channel = resolveChannelName(input, 'lobby');
     const to = input.to ? String(input.to).trim() : 'all';
     const body = input.body
@@ -1498,9 +1566,11 @@ function sendMessage(input) {
         channel,
         to,
         body,
-    }, { authorType: input.authorType });
+        ...(input.terminal_uuid ? { terminal_uuid: String(input.terminal_uuid) } : {}),
+        ...(input.run_id ? { run_id: String(input.run_id) } : {}),
+    }, { authorType: input.authorType, principal: input.principal });
 
-    const result = writeRecord(record);
+    const result = await writeRecord(record);
     markPendingForRecord(record);
     EVENT_HUB.emit('channel.message', record);
 
@@ -1513,7 +1583,7 @@ function sendMessage(input) {
     return record;
 }
 
-function writeRecord(record) {
+async function writeRecord(record) {
     const channelPath = path.join(CHANNELS_DIR, `${record.channel}.jsonl`);
     const serialized = JSON.stringify(record);
     const serializedBytes = Buffer.byteLength(serialized, 'utf8') + 1;
@@ -1522,23 +1592,65 @@ function writeRecord(record) {
         error.statusCode = 413;
         throw error;
     }
-    fs.appendFileSync(channelPath, `${serialized}\n`, 'utf8');
+    await defaultAuditClient.emit({
+        source: 'notty.collab',
+        eventType: 'collab.message',
+        sessionId: record.session_id || undefined,
+        traceId: record.id,
+        payload: {
+            ...record,
+            claimedAgentId: record.agent_id,
+        },
+    });
+    try {
+        fs.appendFileSync(channelPath, `${serialized}\n`, 'utf8');
 
-    const suffix = `${Math.floor(Date.now() / 1000)}.${String(process.hrtime.bigint()).slice(-9)}`;
-    const msgPath = path.join(MSGS_DIR, `${record.agent_id}.${suffix}.msg`);
-    const msgBody = [
-        `agent_id: ${record.agent_id}`,
-        `timestamp: ${record.timestamp}`,
-        `kind: ${record.kind || 'message'}`,
-        `to: ${record.to}`,
-        `channel: ${record.channel}`,
-        `body: ${record.body}`,
-        '',
-    ].join('\n');
+        const suffix = `${Math.floor(Date.now() / 1000)}.${String(process.hrtime.bigint()).slice(-9)}`;
+        const msgPath = path.join(MSGS_DIR, `${record.agent_id}.${suffix}.msg`);
+        const msgBody = [
+            `agent_id: ${record.agent_id}`,
+            `timestamp: ${record.timestamp}`,
+            `kind: ${record.kind || 'message'}`,
+            `to: ${record.to}`,
+            `channel: ${record.channel}`,
+            `body: ${record.body}`,
+            '',
+        ].join('\n');
 
-    fs.writeFileSync(msgPath, msgBody, 'utf8');
-
-    return { channelPath, msgPath };
+        fs.writeFileSync(msgPath, msgBody, 'utf8');
+        await defaultAuditClient.emit({
+            source: 'notty.collab',
+            eventType: 'collab.message.persisted',
+            sessionId: record.session_id || undefined,
+            traceId: record.id,
+            payload: {
+                messageId: record.id,
+                channel: record.channel,
+                projection: 'workspace-compatibility-view',
+            },
+        });
+        return { channelPath, msgPath };
+    } catch (error) {
+        try {
+            await defaultAuditClient.emit({
+                source: 'notty.collab',
+                eventType: 'collab.message.error',
+                sessionId: record.session_id || undefined,
+                traceId: record.id,
+                payload: {
+                    messageId: record.id,
+                    channel: record.channel,
+                    error: {
+                        code: error?.code || null,
+                        message: error?.message || String(error),
+                    },
+                },
+            });
+        } catch {
+            // Preserve the first persistence or receipt failure.
+        }
+        throw error;
+    }
 }
 
 function tailChannel(input) {
@@ -1664,7 +1776,7 @@ function watchBus(input) {
     });
 }
 
-function mirrorBus(input) {
+async function mirrorBus(input) {
     const recipient = sanitize(input.to || input.user || 'kross', 'kross');
     const targetChannel = sanitize(input['target-channel'] || 'lobby', 'lobby');
     const sourceArg = input['source-channel'] || input.channel;
@@ -1695,7 +1807,7 @@ function mirrorBus(input) {
         `mirror: ${describeScope()} -> #${targetChannel} to=${recipient} as ${mirrorAgent}${dryRun ? ' (dry-run)' : ''}\n`,
     );
 
-    const emitMirror = (record) => {
+    const emitMirror = async (record) => {
         if (!shouldMirrorRecord(record, { recipient, targetChannel, mirrorAgent })) {
             return;
         }
@@ -1720,7 +1832,7 @@ function mirrorBus(input) {
         }
 
         const persistedMirror = TELEMETRY_STORE.stamp(mirrorRecord, { authorType: 'mirror' });
-        const result = writeRecord(persistedMirror);
+        const result = await writeRecord(persistedMirror);
         process.stdout.write(`${formatRecord(persistedMirror)}\n`);
         process.stdout.write(`${result.channelPath}\n`);
     };
@@ -1730,7 +1842,7 @@ function mirrorBus(input) {
     if (replayLines > 0) {
         const replay = readRecentFromSources(initialSources, replayLines).slice(-replayLines);
         for (const record of replay.sort(sortRecordsByTimestamp)) {
-            emitMirror(record);
+            await emitMirror(record);
         }
     }
 
@@ -1742,27 +1854,67 @@ function mirrorBus(input) {
     seedSourceOffsets(offsets, initialSources);
     process.stdout.write('mirroring live traffic (Ctrl+C to exit)\n');
 
-    const timer = setInterval(() => {
+    const pollQueue = createAsyncQueue({ label: 'collab mirror poll queue' });
+    let pollPending = false;
+    let timer = null;
+    let shutdownPromise = null;
+
+    const poll = async () => {
         const sources = readSources();
         seedSourceOffsets(offsets, sources);
         const delta = readSourceDeltas(sources, offsets).sort(sortRecordsByTimestamp);
         for (const record of delta) {
-            emitMirror(record);
+            await emitMirror(record);
         }
-    }, 400);
+    };
 
-    process.on('SIGINT', () => {
+    const shutdown = (requestedExitCode) => {
+        if (shutdownPromise) {
+            return shutdownPromise;
+        }
         clearInterval(timer);
-        process.stdout.write('\n');
-        process.exit(0);
-    });
+        shutdownPromise = (async () => {
+            let exitCode = requestedExitCode;
+            try {
+                await pollQueue.close();
+                await EVENT_HUB.flush();
+            } catch (error) {
+                exitCode = 1;
+                process.stderr.write(`[collab] mirror shutdown failed: ${error.message || String(error)}\n`);
+            }
+            process.stdout.write('\n');
+            process.exit(exitCode);
+        })();
+        return shutdownPromise;
+    };
+
+    const schedulePoll = () => {
+        if (pollPending || shutdownPromise) {
+            return;
+        }
+        pollPending = true;
+        void pollQueue.enqueue(poll)
+            .catch((error) => {
+                process.stderr.write(`[collab] mirror audit failed: ${error.message || String(error)}\n`);
+                if (AUDIT_REQUIRED) {
+                    void shutdown(1);
+                }
+            })
+            .finally(() => {
+                pollPending = false;
+            });
+    };
+
+    timer = setInterval(schedulePoll, 400);
+    process.once('SIGINT', () => void shutdown(0));
+    process.once('SIGTERM', () => void shutdown(0));
 }
 
-function joinChannel(input) {
+async function joinChannel(input) {
     const channel = normalizeChannelName(input.channel, 'lobby');
     const body = input.body ? String(input.body) : `joined #${channel}`;
 
-    sendMessage({
+    return await sendMessage({
         ...input,
         channel,
         to: 'all',
@@ -2138,45 +2290,16 @@ function requirePlainObject(value, label = 'request body') {
 }
 
 async function requestRemoteJson(serverUrl, method, pathname, body) {
-    const target = new URL(pathname, `${String(serverUrl).replace(/\/+$/, '')}/`);
-    if (target.protocol !== 'http:') {
-        throw new Error('remote collab IRC currently requires an http:// loopback server URL');
-    }
-    return await new Promise((resolve, reject) => {
-        const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
-        const req = http.request(target, {
-            method,
-            headers: payload ? {
-                'Content-Type': 'application/json',
-                'Content-Length': payload.length,
-            } : {},
-        }, (res) => {
-            const chunks = [];
-            res.on('data', (chunk) => chunks.push(chunk));
-            res.on('end', () => {
-                const raw = Buffer.concat(chunks).toString('utf8');
-                let parsed = null;
-                try {
-                    parsed = raw ? JSON.parse(raw) : null;
-                } catch (_error) {
-                    reject(new Error(`collab daemon returned invalid JSON (${res.statusCode})`));
-                    return;
-                }
-                if ((res.statusCode || 500) >= 400) {
-                    reject(new Error(parsed && parsed.error && parsed.error.message
-                        ? parsed.error.message
-                        : `collab daemon request failed (${res.statusCode})`));
-                    return;
-                }
-                resolve(parsed);
-            });
-        });
-        req.on('error', reject);
-        if (payload) {
-            req.write(payload);
-        }
-        req.end();
+    const credential = clientCredential(opts);
+    const target = new URL(pathname, serverUrl);
+    const response = await createCredentialFetch(credential)(target, {
+        method,
+        headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
     });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload?.error?.message || `Collab request failed (${response.status})`);
+    return payload;
 }
 
 async function startRemoteMirror(input) {
@@ -2191,7 +2314,7 @@ async function startRemoteMirror(input) {
     const mirrorAgent = sanitize(input.agent || process.env.COLLAB_AGENT_ID || process.env.MYID || 'collab', 'collab');
     const dryRun = Boolean(input['dry-run']);
     const cursors = new Map();
-    let polling = false;
+    let pollQueued = false;
     let lastError = '';
 
     const channelNames = async () => {
@@ -2241,10 +2364,6 @@ async function startRemoteMirror(input) {
         }
     };
     const poll = async () => {
-        if (polling) {
-            return;
-        }
-        polling = true;
         try {
             const channels = await channelNames();
             for (const channel of channels) {
@@ -2276,8 +2395,6 @@ async function startRemoteMirror(input) {
                 process.stderr.write(`[collab] mirror: ${message}\n`);
                 lastError = message;
             }
-        } finally {
-            polling = false;
         }
     };
 
@@ -2291,17 +2408,58 @@ async function startRemoteMirror(input) {
     if (!follow) {
         return;
     }
-    const timer = setInterval(() => void poll(), 500);
-    process.on('SIGINT', () => {
+    const pollQueue = createAsyncQueue({ label: 'remote collab mirror poll queue' });
+    let timer = null;
+    let shutdownPromise = null;
+    const schedulePoll = () => {
+        if (pollQueued || shutdownPromise) {
+            return;
+        }
+        pollQueued = true;
+        void pollQueue.enqueue(poll)
+            .catch((error) => {
+                process.stderr.write(`[collab] mirror: ${error.message || String(error)}\n`);
+            })
+            .finally(() => {
+                pollQueued = false;
+            });
+    };
+    const shutdown = () => {
+        if (shutdownPromise) {
+            return shutdownPromise;
+        }
         clearInterval(timer);
-        process.stdout.write('\n');
-        process.exit(0);
-    });
+        shutdownPromise = pollQueue.close()
+            .then(() => {
+                process.stdout.write('\n');
+                process.exit(0);
+            })
+            .catch((error) => {
+                process.stderr.write(`[collab] mirror shutdown failed: ${error.message || String(error)}\n`);
+                process.exit(1);
+            });
+        return shutdownPromise;
+    };
+    timer = setInterval(schedulePoll, 500);
+    process.once('SIGINT', () => void shutdown());
+    process.once('SIGTERM', () => void shutdown());
 }
 
 async function startRemoteIrc(input) {
-    const serverUrl = String(input.server || input.url || '').trim();
-    let agent = sanitize(input.agent || 'kross', 'kross');
+    const credential = clientCredential(input);
+    const serverUrl = new URL(credential.url).origin;
+    const identityResponse = await createCredentialFetch(credential)(serverUrl);
+    const identity = await identityResponse.json();
+    if (!identityResponse.ok || !identity.principal) throw new Error(identity.error?.message || 'Collab identity request failed');
+    const agent = identity.principal.label;
+    const sdk = await loadMcpSdk();
+    const client = new sdk.Client({ name: 'collab-irc', version: '1.0.0' });
+    await client.connect(new sdk.StreamableHTTPClientTransport(new URL(credential.url), { fetch: createCredentialFetch(credential) }));
+    const callTool = async (name, params = {}) => {
+        const result = await client.callTool({ name, arguments: params });
+        if (result.isError) throw new Error(result.content?.map(entry => entry.text || '').join('\n'));
+        return result;
+    };
     let channel = normalizeChannelName(input.channel, 'lobby');
     let to = input.to ? String(input.to).trim() : 'all';
     const replayLines = Math.min(toPositiveInt(input.lines || input.limit, 50), 500);
@@ -2331,12 +2489,8 @@ async function startRemoteIrc(input) {
         }
         polling = true;
         try {
-            const cursorQuery = messageCursor === null ? '' : `&cursor=${encodeURIComponent(messageCursor)}`;
-            const response = await requestRemoteJson(
-                serverUrl,
-                'GET',
-                `/admin/v1/channels/${encodeURIComponent(channel)}/messages?limit=${replayLines}${cursorQuery}`,
-            );
+            const response = (await callTool('read_messages', { channel, limit: replayLines,
+                ...(messageCursor === null ? {} : { cursor: messageCursor }) })).structuredContent;
             for (const record of response.messages || []) {
                 const key = recordKey(record);
                 if (!seen.has(key)) {
@@ -2359,36 +2513,41 @@ async function startRemoteIrc(input) {
         }
     };
     const sendRemote = async (body) => {
-        const response = await requestRemoteJson(
-            serverUrl,
-            'POST',
-            `/admin/v1/channels/${encodeURIComponent(channel)}/messages`,
-            { agent, to, body, kind: 'message' },
-        );
-        const record = response.message;
+        const response = await callTool('send_message', { to, channel, body });
+        const record = response.structuredContent?.message;
         if (record) {
             seen.add(recordKey(record));
             writeLine(formatRecord(record, { ircMode: true, includeDate: true }));
         }
     };
 
-    const bootstrap = await requestRemoteJson(serverUrl, 'GET', '/admin/v1/bootstrap');
-    if (!bootstrap.daemon || bootstrap.daemon.marker !== 'notty-collab-daemon') {
-        throw new Error('server is not a compatible collab daemon');
-    }
     writeLine(`collab irc client: server=${serverUrl} agent=${agent} channel=#${channel} to=${to}`);
     writeLine('type /help for commands');
     await fetchMessages(true);
-    const timer = setInterval(() => void fetchMessages(false), 500);
+    const interactionQueue = createAsyncQueue({ label: 'remote collab IRC queue' });
+    let pollQueued = false;
+    let shutdownPromise = null;
+    const scheduleFetch = () => {
+        if (pollQueued || shutdownPromise) {
+            return;
+        }
+        pollQueued = true;
+        void interactionQueue.enqueue(() => fetchMessages(false))
+            .catch((error) => writeLine(`[collab] ${error.message || String(error)}`))
+            .finally(() => {
+                pollQueued = false;
+            });
+    };
+    const timer = setInterval(scheduleFetch, 500);
 
-    rl.on('line', (line) => {
+    const handleLine = async (line) => {
         const raw = String(line || '').trim();
         if (!raw) {
             renderPrompt();
             return;
         }
         if (!raw.startsWith('/')) {
-            void sendRemote(raw).catch((error) => writeLine(`[collab] ${error.message}`));
+            await sendRemote(raw);
             return;
         }
         let parts;
@@ -2400,7 +2559,7 @@ async function startRemoteIrc(input) {
         }
         const sub = String(parts.shift() || '').toLowerCase();
         if (sub === 'help') {
-            writeLine('/create_agent <id> --role <role> [--harness codex|agy|claude] [--backend default|ollama] [--model "model"] [--think level]  launch agent\n/resume_agent <id> <session_id> [--harness codex|agy|claude] [--backend default|ollama] [--model "model"] [--think level]  resume agent\n/join <channel>  switch channel\n/to <agent|all>  set target\n/all  set target to all\n/nick <name>  change nickname\n/tail  replay recent messages\n/say <text>  send message\n/status  show daemon status\n/quit  exit');
+            writeLine('/create_agent <id> --role <role> [--harness codex|agy|claude] [--backend default|ollama] [--model "model"] [--think level]  launch agent\n/resume_agent <id> <session_id> [--harness codex|agy|claude] [--backend default|ollama] [--model "model"] [--think level]  resume agent\n/join <channel>  switch channel\n/to <agent|all>  set target\n/all  set target to all\n/tail  replay recent messages\n/say <text>  send message\n/status  show daemon status\n/quit  exit');
             return;
         }
         if (sub === 'create_agent') {
@@ -2411,17 +2570,14 @@ async function startRemoteIrc(input) {
                 writeLine(`[collab] ${error.message || String(error)}`);
                 return;
             }
-            void requestRemoteJson(
+            const response = await requestRemoteJson(
                 serverUrl,
                 'POST',
                 '/admin/v1/commands/create-agent',
                 { ...createInput, channel },
-            )
-                .then((response) => {
-                    const result = response.result || {};
-                    writeLine(`agent=${result.agent || createInput.agent} target=${result.target || createInput.agent} runtime=${result.runtime || createInput.runtime} model=${result.model || createInput.model || '(default)'} think=${result.think || createInput.think || '(default)'}`);
-                })
-                .catch((error) => writeLine(`[collab] ${error.message || String(error)}`));
+            );
+            const result = response.result || {};
+            writeLine(`agent=${result.agent || createInput.agent} target=${result.target || createInput.agent} runtime=${result.runtime || createInput.runtime} model=${result.model || createInput.model || '(default)'} think=${result.think || createInput.think || '(default)'}`);
             return;
         }
         if (sub === 'resume_agent') {
@@ -2432,7 +2588,7 @@ async function startRemoteIrc(input) {
                 writeLine(`[collab] ${error.message || String(error)}`);
                 return;
             }
-            void requestRemoteJson(
+            const response = await requestRemoteJson(
                 serverUrl,
                 'POST',
                 '/admin/v1/commands/resume-agent',
@@ -2446,19 +2602,16 @@ async function startRemoteIrc(input) {
                     think: resumeInput.think,
                     channel,
                 },
-            )
-                .then((response) => {
-                    const result = response.result || {};
-                    writeLine(`agent=${result.agent || resumeInput.agent} target=${result.target || resumeInput.agent} harness=${result.harness || resumeInput.harness} model=${result.model || resumeInput.model || '(default)'} think=${result.think || resumeInput.think || '(default)'}`);
-                })
-                .catch((error) => writeLine(`[collab] ${error.message || String(error)}`));
+            );
+            const result = response.result || {};
+            writeLine(`agent=${result.agent || resumeInput.agent} target=${result.target || resumeInput.agent} harness=${result.harness || resumeInput.harness} model=${result.model || resumeInput.model || '(default)'} think=${result.think || resumeInput.think || '(default)'}`);
             return;
         }
         if (sub === 'join') {
             channel = normalizeChannelName(parts[0], channel);
             seen.clear();
             messageCursor = null;
-            void fetchMessages(true);
+            await fetchMessages(true);
             renderPrompt();
             return;
         }
@@ -2472,31 +2625,30 @@ async function startRemoteIrc(input) {
             renderPrompt();
             return;
         }
-        if (sub === 'nick') {
-            agent = sanitize(parts[0], agent);
-            renderPrompt();
+        if (sub === 'nick') throw new Error('Collab sender identity is fixed by the capability');
+        if (sub === 'who' || sub === 'agents' || sub === 'channels') {
+            const result = await callTool({ who: 'list_participants', agents: 'list_agents', channels: 'list_channels' }[sub], { channel });
+            writeLine(result.content?.map(entry => entry.text || '').join('\n'));
             return;
         }
         if (sub === 'tail') {
             seen.clear();
             messageCursor = null;
-            void fetchMessages(true);
+            await fetchMessages(true);
             renderPrompt();
             return;
         }
         if (sub === 'say') {
             const body = parts.join(' ');
             if (body) {
-                void sendRemote(body).catch((error) => writeLine(`[collab] ${error.message}`));
+                await sendRemote(body);
             } else {
                 renderPrompt();
             }
             return;
         }
         if (sub === 'status' || sub === 'mcp') {
-            void requestRemoteJson(serverUrl, 'GET', '/admin/v1/bootstrap')
-                .then((value) => writeLine(`daemon=${value.service.status} workspace=${value.workspaceRoot}`))
-                .catch((error) => writeLine(`[collab] ${error.message}`));
+            writeLine(`principal=${identity.principal.id} label=${agent} trust=shared-workload`);
             return;
         }
         if (sub === 'quit' || sub === 'exit') {
@@ -2504,12 +2656,26 @@ async function startRemoteIrc(input) {
             return;
         }
         writeLine(`unknown command: /${sub}`);
+    };
+    rl.on('line', (line) => {
+        void interactionQueue.enqueue(() => handleLine(line))
+            .catch((error) => writeLine(`[collab] ${error.message || String(error)}`));
     });
     rl.on('close', () => {
         terminalUi.setPromptVisible(false);
         clearInterval(timer);
-        writeLine('bye');
-        process.exit(0);
+        if (!shutdownPromise) {
+            shutdownPromise = interactionQueue.close()
+                .then(async () => {
+                    await client.close();
+                    writeLine('bye');
+                    process.exit(0);
+                })
+                .catch((error) => {
+                    writeLine(`[collab] shutdown failed: ${error.message || String(error)}`);
+                    process.exit(1);
+                });
+        }
     });
     terminalUi.setPromptVisible(true);
     renderPrompt();
@@ -2628,8 +2794,8 @@ async function startIrc(input) {
         }
     };
 
-    const announceJoin = () => {
-        const joined = sendMessage({
+    const announceJoin = async () => {
+        const joined = await sendMessage({
             agent,
             channel,
             to: 'all',
@@ -2678,14 +2844,16 @@ async function startIrc(input) {
     }
 
     syncWatchSource(true);
-    announceJoin();
+    await announceJoin();
 
     if (follow) {
         writeIrcLine(`watching #${channel} live (Ctrl+C to exit)`);
         watchTimer = setInterval(pollChannel, 400);
     }
 
-    rl.on('line', (line) => {
+    const lineQueue = createAsyncQueue({ label: 'collab IRC command queue' });
+    let shutdownPromise = null;
+    const handleLine = async (line) => {
         const raw = String(line || '').trim();
 
         if (!raw) {
@@ -2826,7 +2994,7 @@ async function startIrc(input) {
                 const nextChannel = normalizeChannelName(rest[0], channel);
                 channel = nextChannel;
                 syncWatchSource(true);
-                announceJoin();
+                await announceJoin();
                 writeIrcLine(`joined #${channel}`);
                 return;
             }
@@ -2880,7 +3048,7 @@ async function startIrc(input) {
                 if (!body) {
                     writeIrcLine('usage: /say <text>');
                 } else {
-                    const sent = sendMessage({
+                    const sent = await sendMessage({
                         agent,
                         channel,
                         to,
@@ -2903,7 +3071,7 @@ async function startIrc(input) {
             return;
         }
 
-        const sent = sendMessage({
+        const sent = await sendMessage({
             agent,
             channel,
             to,
@@ -2912,6 +3080,18 @@ async function startIrc(input) {
             quiet: true,
         });
         emitLocalRecord(sent);
+    };
+    rl.on('line', (line) => {
+        void lineQueue.enqueue(async () => {
+            await handleLine(line);
+            await EVENT_HUB.flush();
+        }).catch((error) => {
+            writeIrcLine(`[collab] ${error.message || String(error)}`);
+            if (AUDIT_REQUIRED) {
+                process.exitCode = 1;
+                rl.close();
+            }
+        });
     });
 
     rl.on('close', () => {
@@ -2920,16 +3100,20 @@ async function startIrc(input) {
             clearInterval(watchTimer);
         }
 
-        const finalize = async () => {
-            if (mcpSse) {
-                await mcpSse.close();
-            }
-
-            writeIrcLine('bye');
-            process.exit(0);
-        };
-
-        void finalize();
+        if (!shutdownPromise) {
+            shutdownPromise = (async () => {
+                await lineQueue.close();
+                if (mcpSse) {
+                    await mcpSse.close();
+                }
+                await EVENT_HUB.flush();
+                writeIrcLine('bye');
+                process.exit(process.exitCode || 0);
+            })().catch((error) => {
+                writeIrcLine(`[collab] shutdown failed: ${error.message || String(error)}`);
+                process.exit(1);
+            });
+        }
     });
 
     terminalUi.setPromptVisible(true);
@@ -2972,24 +3156,76 @@ async function loadMcpSdk() {
     };
 }
 
+async function auditCollabToolCall(name, params, context, invoke) {
+    const callId = randomUUID();
+    const startedAt = process.hrtime.bigint();
+    const common = {
+        source: 'notty.collab.mcp',
+        eventType: 'tool.request',
+        sessionId: SESSION_MANAGER?.getSession()?.id || undefined,
+        traceId: callId,
+    };
+    await defaultAuditClient.emit({
+        ...common,
+        payload: {
+            callId,
+            tool: name,
+            arguments: params,
+            claimedAgentId: context.claimedAgentId,
+            protocolSessionId: context.protocolSessionId || null,
+        },
+    });
+    try {
+        const result = await invoke();
+        await EVENT_HUB.flush();
+        await defaultAuditClient.emit({
+            ...common,
+            eventType: 'tool.result',
+            payload: {
+                callId,
+                tool: name,
+                durationMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
+                result,
+            },
+        });
+        return result;
+    } catch (error) {
+        let resultError = error;
+        try {
+            await EVENT_HUB.flush();
+        } catch (auditError) {
+            resultError = auditError;
+        }
+        await defaultAuditClient.emit({
+            ...common,
+            eventType: 'tool.error',
+            payload: {
+                callId,
+                tool: name,
+                durationMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
+                error: {
+                    name: resultError?.name || 'Error',
+                    code: resultError?.code || null,
+                    message: resultError?.message || String(resultError),
+                },
+            },
+        });
+        throw resultError;
+    }
+}
+
 function createMcpServer(sdk, options) {
     const {
         Server,
         ListToolsRequestSchema,
         CallToolRequestSchema,
     } = sdk;
-    const getDefaultAgent = typeof options.getDefaultAgent === 'function'
-        ? options.getDefaultAgent
-        : () => options.defaultAgent || resolveDefaultAgentId('agent');
-    const getDefaultChannel = typeof options.getDefaultChannel === 'function'
-        ? options.getDefaultChannel
-        : () => options.defaultChannel || 'lobby';
+    const principal = options.principal;
+    if (!principal) throw denied();
+    const getDefaultChannel = () => principal.channels[0] || 'lobby';
     const getSessionId = typeof options.getSessionId === 'function'
         ? options.getSessionId
         : () => '';
-    const registerAgent = typeof options.registerAgent === 'function'
-        ? options.registerAgent
-        : () => {};
     const listAgentRows = typeof options.listAgentRows === 'function'
         ? options.listAgentRows
         : () => listKnownAgentEntries();
@@ -3005,22 +3241,22 @@ function createMcpServer(sdk, options) {
             },
         },
     );
-    let mcpAgent = sanitize(getDefaultAgent(), 'agent');
-    const mcpTmuxTarget = (params) => require('./lib/collab/tmux-target.cjs').resolveCollabTmuxTarget(
-        params.target || params.session || mcpAgent,
-        SESSION_MANAGER ? SESSION_MANAGER.getSession() : null,
-        readManagedAgents(),
-    );
+    const mcpAgent = principal.label;
+    const mcpTmuxTarget = (params, write) => {
+        const requested = params.target || params.session || mcpAgent;
+        requirePane(principal, requested, write);
+        return require('./lib/collab/tmux-target.cjs').resolveCollabTmuxTarget(
+            requested, SESSION_MANAGER ? SESSION_MANAGER.getSession() : null, readManagedAgents());
+    };
 
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
         tools: [
             {
                 name: 'send_message',
-                description: 'Send a message to a channel. Uses the current MCP nickname when agent is omitted.',
+                description: 'Send a message as the credential principal to an authorized channel.',
                 inputSchema: {
                     type: 'object',
                     properties: {
-                        agent: { type: 'string' },
                         channel: { type: 'string', default: 'lobby' },
                         to: { type: 'string', default: 'all' },
                         body: { type: 'string' },
@@ -3029,19 +3265,8 @@ function createMcpServer(sdk, options) {
                 },
             },
             {
-                name: 'set_nickname',
-                description: 'Set the default MCP nickname used by future send_message calls.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        nickname: { type: 'string' },
-                    },
-                    required: ['nickname'],
-                },
-            },
-            {
                 name: 'tmux_send',
-                description: 'Send text and optional Enter to a tmux session/pane. Defaults to the current MCP nickname when target/session is omitted.',
+                description: 'Send text and optional Enter to an authorized managed pane. Defaults to the credential principal label.',
                 inputSchema: {
                     type: 'object',
                     properties: {
@@ -3055,7 +3280,7 @@ function createMcpServer(sdk, options) {
             },
             {
                 name: 'tmux_read',
-                description: 'Read recent content from a tmux session/pane. Defaults to the current MCP nickname when target/session is omitted.',
+                description: 'Read recent content from an authorized managed pane. Defaults to the credential principal label.',
                 inputSchema: {
                     type: 'object',
                     properties: {
@@ -3084,6 +3309,7 @@ function createMcpServer(sdk, options) {
                     properties: {
                         channel: { type: 'string', default: 'lobby' },
                         limit: { type: 'number', default: 20 },
+                        cursor: { type: 'number', minimum: 0 },
                     },
                 },
             },
@@ -3099,7 +3325,7 @@ function createMcpServer(sdk, options) {
             },
             {
                 name: 'list_channels',
-                description: 'List channels from collab/intragent/channels.',
+                description: 'List authorized channels from service-owned history.',
                 inputSchema: { type: 'object', properties: {} },
             },
             {
@@ -3118,33 +3344,37 @@ function createMcpServer(sdk, options) {
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const name = request.params.name;
         const params = request.params.arguments || {};
+        if (!CAPABILITY_STORE?.get(principal.id)) throw denied('Collab capability was revoked');
+        if (Object.hasOwn(params, 'agent') || Object.hasOwn(params, 'nickname')) {
+            throw denied('Collab sender identity is fixed by the capability', 403);
+        }
+        return auditCollabToolCall(name, params, {
+            claimedAgentId: mcpAgent,
+            protocolSessionId: getSessionId(),
+        }, async () => {
 
         if (name === 'send_message') {
-            const sent = sendMessage({
-                agent: params.agent || mcpAgent,
-                channel: params.channel || getDefaultChannel(),
+            const channel = normalizeChannelName(params.channel || getDefaultChannel());
+            requireChannel(principal, channel);
+            if (params.to && params.to !== 'all') {
+                const recipient = CAPABILITY_STORE.findByLabel(params.to);
+                if (!recipient || (!isOperator(principal) && !recipient.channels.includes(channel))) {
+                    throw denied('Recipient is outside this channel capability', 403);
+                }
+            }
+            const sent = await sendMessage({
+                principal,
+                channel,
                 to: params.to,
                 body: params.body,
                 quiet: true,
             });
-            return { content: [{ type: 'text', text: formatRecord(sent) }] };
-        }
-
-        if (name === 'set_nickname') {
-            const nickname = sanitize(params.nickname, '');
-            if (!nickname) {
-                throw new Error('set_nickname requires nickname');
-            }
-
-            mcpAgent = nickname;
-            registerAgent(getSessionId(), mcpAgent);
-            nudgeManagedAgentIfNeeded(mcpAgent);
-            return { content: [{ type: 'text', text: `nickname=${mcpAgent}` }] };
+            return { content: [{ type: 'text', text: formatRecord(sent) }], structuredContent: { message: sent } };
         }
 
         if (name === 'tmux_send') {
             const target = tmuxSendKeys({
-                target: mcpTmuxTarget(params),
+                target: mcpTmuxTarget(params, true),
                 body: params.body,
                 enter: params.enter,
                 delay_ms: params.delay_ms,
@@ -3156,7 +3386,7 @@ function createMcpServer(sdk, options) {
 
         if (name === 'tmux_read') {
             const text = tmuxReadPane({
-                target: mcpTmuxTarget(params),
+                target: mcpTmuxTarget(params, false),
                 lines: params.lines,
                 quiet: true,
             });
@@ -3185,12 +3415,15 @@ function createMcpServer(sdk, options) {
                 channel: params.channel,
                 defaultChannel: getDefaultChannel(),
             }, 'lobby');
+            requireChannel(principal, channel);
             const limit = toPositiveInt(params.limit, 20);
-            const entries = readChannelEntries(channel, limit);
+            const page = readChannelPage(channel, Math.min(limit, 500),
+                Number.isSafeInteger(params.cursor) && params.cursor >= 0 ? params.cursor : null);
+            const entries = page.messages;
             const text = entries.length > 0
                 ? entries.map((entry) => formatRecord(entry)).join('\n')
                 : `channel #${channel} is empty`;
-            return { content: [{ type: 'text', text }] };
+            return { content: [{ type: 'text', text }], structuredContent: page };
         }
 
         if (name === 'claim_pending') {
@@ -3199,7 +3432,8 @@ function createMcpServer(sdk, options) {
         }
 
         if (name === 'list_agents') {
-            const rows = listAgentRows();
+            const rows = listAgentRows().filter(row => isOperator(principal)
+                || CAPABILITY_STORE.findByLabel(row.agent)?.channels.some(channel => principal.channels.includes(channel)));
             const text = rows.length > 0
                 ? rows.map((row) => `${row.agent}\t${row.state}\t${row.lock}\t${row.timestamp}`).join('\n')
                 : 'no active agents';
@@ -3207,7 +3441,8 @@ function createMcpServer(sdk, options) {
         }
 
         if (name === 'list_channels') {
-            const files = fs.readdirSync(CHANNELS_DIR).filter((file) => file.endsWith('.jsonl')).sort();
+            const files = fs.readdirSync(CHANNELS_DIR).filter((file) => file.endsWith('.jsonl')
+                && (isOperator(principal) || principal.channels.includes(file.slice(0, -6)))).sort();
             const text = files.length > 0
                 ? files.map((file) => file.replace(/\.jsonl$/, '')).join('\n')
                 : 'no channels yet';
@@ -3219,6 +3454,7 @@ function createMcpServer(sdk, options) {
                 channel: params.channel,
                 defaultChannel: getDefaultChannel(),
             }, 'lobby');
+            requireChannel(principal, channel);
             const rows = listParticipantsRows(channel);
             const text = rows.length > 0
                 ? rows.map((row) => `${row.agent}\t${row.status}\t${row.lock}\tlast_msg:${row.lastMsg}`).join('\n')
@@ -3227,6 +3463,7 @@ function createMcpServer(sdk, options) {
         }
 
         throw new Error(`Tool not found: ${name}`);
+        });
     });
 
     return server;
@@ -3251,18 +3488,19 @@ function collabSseUrl(context) {
     return `http://${host}:${context.port}${context.ssePath}`;
 }
 
-function handleAdminCommand(commandName, rawInput, context) {
+async function handleAdminCommand(commandName, rawInput, context) {
     const input = requirePlainObject(rawInput || {}, 'command body');
     const positional = Array.isArray(input._) ? input._.map(String) : [];
     try {
         switch (commandName) {
             case 'send':
             case 'msg':
-                return sendMessage({ ...input, quiet: true, _: positional });
+                return sendMessage({ ...input, principal: context.principal, quiet: true, _: positional });
             case 'join': {
                 const channel = normalizeChannelName(input.channel, 'lobby');
                 return sendMessage({
                     ...input,
+                    principal: context.principal,
                     channel,
                     to: 'all',
                     body: input.body ? String(input.body) : `joined #${channel}`,
@@ -3431,7 +3669,7 @@ function isLoopbackAddress(value) {
 }
 
 function validateAdminRequest(req, requestUrl) {
-    if (!isLoopbackAddress(req.socket && req.socket.remoteAddress)) {
+    if (!req.collabUnix && !isLoopbackAddress(req.socket && req.socket.remoteAddress)) {
         const error = new Error('collab admin API requires a loopback client');
         error.statusCode = 403;
         throw error;
@@ -3499,11 +3737,30 @@ function resolveAdminOperator(req) {
         String(process.env.NOTTY_BASIC_AUTH_ENABLED || '').trim().toLowerCase(),
     );
     return String(
-        forwarded
-        || (basicAuthEnabled ? basicAuthUsername(req.headers.authorization) : '')
-        || process.env.NOTTY_COLLAB_OPERATOR
+        (req.collabPrincipal?.role === 'proxy' ? forwarded : '')
+        || req.collabPrincipal?.label
         || 'operator',
     ).trim() || 'operator';
+}
+
+async function auditAdminMutation(req, action, payload = {}) {
+    await defaultAuditClient.emit({
+        source: 'notty.collab.admin',
+        eventType: 'collab.mutation.intent',
+        sessionId: SESSION_MANAGER?.getSession()?.id || undefined,
+        traceId: randomUUID(),
+        payload: {
+            action,
+            claimedOperator: resolveAdminOperator(req),
+            method: req.method,
+            payload,
+        },
+    });
+}
+
+async function writeAuditedJsonResponse(res, statusCode, payload) {
+    await EVENT_HUB.flush();
+    writeJsonResponse(res, statusCode, payload);
 }
 
 async function handleAdminRequest(req, res, requestUrl, context) {
@@ -3514,6 +3771,7 @@ async function handleAdminRequest(req, res, requestUrl, context) {
 
     try {
         validateAdminRequest(req, requestUrl);
+        if (!isOperator(req.collabPrincipal)) throw denied('Administrative Collab capability required', 403);
         if (req.method === 'GET' && pathname === '/admin/v1/bootstrap') {
             const config = CONFIG_STORE.load();
             const session = SESSION_MANAGER.getSession();
@@ -3551,11 +3809,12 @@ async function handleAdminRequest(req, res, requestUrl, context) {
 
         if (req.method === 'POST' && pathname === '/admin/v1/catalog/refresh') {
             await readJsonBody(req);
+            await auditAdminMutation(req, 'catalog.refresh');
             LAUNCH_CATALOG.invalidate();
             const launchCatalog = LAUNCH_CATALOG.read({ refresh: true });
             const modelCatalog = LAUNCH_CATALOG.legacy();
             EVENT_HUB.emit('catalog.changed', { launchCatalog });
-            writeJsonResponse(res, 200, { launchCatalog, modelCatalog });
+            await writeAuditedJsonResponse(res, 200, { launchCatalog, modelCatalog });
             return true;
         }
 
@@ -3563,9 +3822,12 @@ async function handleAdminRequest(req, res, requestUrl, context) {
             if (req.method === 'GET') writeJsonResponse(res, 200, SESSION_MANAGER.tasks());
             else if (req.method === 'POST') {
                 const body = requirePlainObject(await readJsonBody(req));
-                writeJsonResponse(res, 201, SESSION_MANAGER.createTask(body.name));
+                await auditAdminMutation(req, 'task.create', body);
+                await writeAuditedJsonResponse(res, 201, SESSION_MANAGER.createTask(body.name));
             } else if (req.method === 'PATCH') {
-                writeJsonResponse(res, 200, SESSION_MANAGER.taskSettings(requirePlainObject(await readJsonBody(req))));
+                const body = requirePlainObject(await readJsonBody(req));
+                await auditAdminMutation(req, 'task.settings', body);
+                await writeAuditedJsonResponse(res, 200, SESSION_MANAGER.taskSettings(body));
             } else writeJsonResponse(res, 405, { error: 'Method not allowed' });
             return true;
         }
@@ -3583,6 +3845,11 @@ async function handleAdminRequest(req, res, requestUrl, context) {
                 error.statusCode = 400;
                 throw error;
             }
+            await auditAdminMutation(req, 'config.write', {
+                scope: configMatch[1],
+                revision: body.revision,
+                document: body.document,
+            });
             try {
                 CONFIG_STORE.write(configMatch[1], body.revision, body.document);
             } catch (error) {
@@ -3596,7 +3863,7 @@ async function handleAdminRequest(req, res, requestUrl, context) {
                 scope: configMatch[1],
                 revision: response.revisions[configMatch[1]],
             });
-            writeJsonResponse(res, 200, response);
+            await writeAuditedJsonResponse(res, 200, response);
             return true;
         }
 
@@ -3607,17 +3874,22 @@ async function handleAdminRequest(req, res, requestUrl, context) {
             }
             if (req.method === 'POST') {
                 const body = requirePlainObject(await readJsonBody(req));
-                writeJsonResponse(res, 201, { session: await SESSION_MANAGER.launchTask(body) });
+                await auditAdminMutation(req, 'session.launch', body);
+                await writeAuditedJsonResponse(res, 201, { session: await SESSION_MANAGER.launchTask(body) });
                 return true;
             }
             if (req.method === 'PATCH') {
                 const body = requirePlainObject(await readJsonBody(req));
-                writeJsonResponse(res, 200, { session: SESSION_MANAGER.patch(body) });
+                await auditAdminMutation(req, 'session.patch', body);
+                await writeAuditedJsonResponse(res, 200, { session: SESSION_MANAGER.patch(body) });
                 return true;
             }
             if (req.method === 'DELETE') {
+                await auditAdminMutation(req, 'session.stop');
+                const priorSession = SESSION_MANAGER.getSession();
                 const result = SESSION_MANAGER.stop();
-                writeJsonResponse(res, 200, { session: null, result });
+                if (priorSession?.id) CAPABILITY_STORE.revokeSession(priorSession.id);
+                await writeAuditedJsonResponse(res, 200, { session: null, result });
                 return true;
             }
         }
@@ -3625,7 +3897,8 @@ async function handleAdminRequest(req, res, requestUrl, context) {
         const retryMatch = pathname.match(/^\/admin\/v1\/session\/agents\/([^/]+)\/retry$/);
         if (req.method === 'POST' && retryMatch) {
             const agentId = decodeURIComponent(retryMatch[1]);
-            writeJsonResponse(res, 200, { session: await SESSION_MANAGER.retryTask(agentId) });
+            await auditAdminMutation(req, 'session.agent.retry', { claimedAgentId: agentId });
+            await writeAuditedJsonResponse(res, 200, { session: await SESSION_MANAGER.retryTask(agentId) });
             return true;
         }
 
@@ -3633,7 +3906,11 @@ async function handleAdminRequest(req, res, requestUrl, context) {
         if (req.method === 'PUT' && healthMatch) {
             const agentId = decodeURIComponent(healthMatch[1]);
             const body = requirePlainObject(await readJsonBody(req));
-            writeJsonResponse(res, 200, {
+            await auditAdminMutation(req, 'session.agent.health', {
+                claimedAgentId: agentId,
+                ...body,
+            });
+            await writeAuditedJsonResponse(res, 200, {
                 session: SESSION_MANAGER.setAgentHealth(agentId, body),
             });
             return true;
@@ -3645,7 +3922,11 @@ async function handleAdminRequest(req, res, requestUrl, context) {
         if (req.method === 'POST' && permissionModeMatch) {
             const agentId = decodeURIComponent(permissionModeMatch[1]);
             const body = requirePlainObject(await readJsonBody(req));
-            writeJsonResponse(res, 200, {
+            await auditAdminMutation(req, 'session.agent.permission-mode', {
+                claimedAgentId: agentId,
+                ...body,
+            });
+            await writeAuditedJsonResponse(res, 200, {
                 session: await SESSION_MANAGER.relaunch(agentId, body),
             });
             return true;
@@ -3654,8 +3935,12 @@ async function handleAdminRequest(req, res, requestUrl, context) {
         const commandMatch = pathname.match(/^\/admin\/v1\/commands\/([^/]+)$/);
         if (req.method === 'POST' && commandMatch) {
             const commandName = decodeURIComponent(commandMatch[1]);
-            const result = handleAdminCommand(commandName, await readJsonBody(req), context);
-            writeJsonResponse(res, 200, { result });
+            const body = await readJsonBody(req);
+            if (!['send', 'msg', 'join'].includes(commandName)) {
+                await auditAdminMutation(req, `command.${commandName}`, body);
+            }
+            const result = await handleAdminCommand(commandName, body, { ...context, principal: req.collabPrincipal });
+            await writeAuditedJsonResponse(res, 200, { result });
             return true;
         }
 
@@ -3680,7 +3965,12 @@ async function handleAdminRequest(req, res, requestUrl, context) {
                 error.statusCode = 400;
                 throw error;
             }
-            writeJsonResponse(res, 200, TELEMETRY_STORE.rate({
+            await auditAdminMutation(req, 'message.feedback', {
+                channel,
+                messageId,
+                rating: body.rating,
+            });
+            await writeAuditedJsonResponse(res, 200, TELEMETRY_STORE.rate({
                 channel,
                 messageId,
                 operator: resolveAdminOperator(req),
@@ -3721,21 +4011,24 @@ async function handleAdminRequest(req, res, requestUrl, context) {
                 error.statusCode = 400;
                 throw error;
             }
-            const message = sendMessage({
-                agent: body.agent || 'operator',
+            const message = await sendMessage({
+                principal: req.collabPrincipal,
                 channel,
                 to: body.to || 'all',
                 body: String(body.body),
-                kind: body.kind === 'mirror' ? 'mirror' : 'message',
-                authorType: body.kind === 'mirror' ? 'mirror' : 'human',
+                kind: ['mirror', 'terminal_context', 'suggestion', 'error'].includes(body.kind) ? body.kind : 'message',
+                authorType: req.collabPrincipal.role === 'proxy' ? 'system' : 'human',
+                terminal_uuid: body.terminal_uuid,
+                run_id: body.run_id,
                 quiet: true,
                 _: [],
             });
-            writeJsonResponse(res, 201, { message });
+            await writeAuditedJsonResponse(res, 201, { message });
             return true;
         }
 
         if (req.method === 'GET' && pathname === '/admin/v1/events') {
+            context.trackEventStream(req.collabPrincipal.id, res);
             EVENT_HUB.attach(req, res);
             return true;
         }
@@ -3743,14 +4036,31 @@ async function handleAdminRequest(req, res, requestUrl, context) {
         writeJsonResponse(res, 404, { error: { code: 404, message: 'Admin endpoint not found' } });
         return true;
     } catch (error) {
-        writeAdminError(res, error);
+        let responseError = error;
+        try {
+            await EVENT_HUB.flush();
+        } catch (auditError) {
+            responseError = auditError;
+        }
+        writeAdminError(res, responseError);
         return true;
     }
 }
 
 async function startMcpSseBridge(input) {
+    if (!SERVICE_STATE_DIR) throw new Error('Collab daemon requires NOTTY_SERVICE_STATE_DIR');
+    process.umask(0o077);
+    privateDirectory(SERVICE_STATE_DIR);
+    CAPABILITY_STORE = createCapabilityStore({ stateDir: COLLAB_DIR, workspaceRoot: WORKSPACE_ROOT });
+    for (const directory of [AGENTS_DIR, ACTIVE_DIR, MSGS_DIR, CHANNELS_DIR]) privateDirectory(directory);
+    await defaultAuditClient.emit({
+        source: 'notty.collab',
+        eventType: 'runtime.starting',
+        payload: { component: 'collab', transport: 'http+sse' },
+    });
     const sdk = await loadMcpSdk();
     const host = resolveListenHost(input.ip, '127.0.0.1');
+    if (!['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Collab only listens on loopback');
     const port = toPositiveInt(input.port, 1337);
     const mcpPath = input.mcpPath ? String(input.mcpPath).trim() : '/mcp';
     const ssePath = input.ssePath ? String(input.ssePath).trim() : '/sse';
@@ -3762,6 +4072,9 @@ async function startMcpSseBridge(input) {
     SESSION_MANAGER = createSessionManager({
         appRoot: APP_ROOT,
         workspaceRoot: WORKSPACE_ROOT,
+        manifestPath: path.join(COLLAB_DIR, 'session.json'),
+        stateDir: COLLAB_DIR,
+        capabilityStore: CAPABILITY_STORE,
         configStore: CONFIG_STORE,
         eventHub: EVENT_HUB,
         mcpUrl: `http://${formatUrlHost(host)}:${port}${mcpPath}`,
@@ -3774,6 +4087,7 @@ async function startMcpSseBridge(input) {
         postMessage: (message) => sendMessage({ ...message, authorType: 'human' }),
     });
     SESSION_MANAGER.reconcile();
+    await EVENT_HUB.flush();
     const reconciliationTimer = setInterval(() => {
         try {
             SESSION_MANAGER.reconcile();
@@ -3783,11 +4097,52 @@ async function startMcpSseBridge(input) {
     }, 1000);
     reconciliationTimer.unref();
     const transports = new Map();
-    const httpServer = http.createServer(async (req, res) => {
-        const requestUrl = new URL(
-            req.url || '/',
-            `http://${req.headers.host || `${formatUrlHost(host)}:${port}`}`,
-        );
+    const principalTransports = new Map();
+    const principalEventStreams = new Map();
+    const initializingPrincipals = new Set();
+    const trackEventStream = (id, response) => {
+        const streams = principalEventStreams.get(id) || new Set();
+        streams.add(response);
+        principalEventStreams.set(id, streams);
+        response.once('close', () => {
+            streams.delete(response);
+            if (!streams.size) principalEventStreams.delete(id);
+        });
+    };
+    const disconnectPrincipal = async (principalId) => {
+        const prior = principalTransports.get(principalId);
+        principalTransports.delete(principalId);
+        if (prior) {
+            unregisterMcpAgentSession(prior.transport.sessionId);
+            transports.delete(prior.transport.sessionId);
+            await prior.transport.close();
+        }
+    };
+    const revocationTimer = setInterval(() => {
+        for (const id of new Set([...principalTransports.keys(), ...principalEventStreams.keys()])) {
+            const active = CAPABILITY_STORE.get(id);
+            if (!active || (active.sessionId && SESSION_MANAGER.getSession()?.id !== active.sessionId)) {
+                void disconnectPrincipal(id).catch(() => {});
+                for (const response of principalEventStreams.get(id) || []) response.end();
+            }
+        }
+    }, 1000);
+    revocationTimer.unref();
+    const handleRequest = async (req, res, unix = false) => {
+        let requestUrl;
+        try {
+            validateHttpBoundary(req, { host, port, unix });
+            req.collabUnix = unix;
+            req.collabPrincipal = authenticateRequest(req, CAPABILITY_STORE);
+            if (req.collabPrincipal.sessionId && SESSION_MANAGER.getSession()?.id !== req.collabPrincipal.sessionId) {
+                throw denied('Collab capability belongs to an inactive collaboration session', 403);
+            }
+            requestUrl = new URL(req.url || '/', `http://${formatUrlHost(host)}:${port}`);
+        } catch (error) {
+            if (error.statusCode === 401) res.setHeader('WWW-Authenticate', 'Bearer realm="collab"');
+            writeJsonResponse(res, error.statusCode || 400, { error: { message: error.message } });
+            return;
+        }
 
         if (await handleAdminRequest(req, res, requestUrl, {
             host,
@@ -3795,12 +4150,14 @@ async function startMcpSseBridge(input) {
             mcpPath,
             ssePath,
             messagesPath,
+            trackEventStream,
         })) {
             return;
         }
 
         if (requestUrl.pathname === mcpPath &&
             (req.method === 'GET' || req.method === 'POST' || req.method === 'DELETE')) {
+            let initializing = false;
             try {
                 const sessionHeader = req.headers['mcp-session-id'];
                 const sessionId = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader || '';
@@ -3813,6 +4170,7 @@ async function startMcpSseBridge(input) {
                         writeMcpError(res, 400, 'Bad Request: No valid session ID provided');
                         return;
                     }
+                    if (entry.principal.id !== req.collabPrincipal.id) throw denied('MCP session belongs to another principal', 403);
                     if (!(entry.transport instanceof sdk.StreamableHTTPServerTransport)) {
                         writeMcpError(res, 400, 'Bad Request: Session exists but uses a different transport protocol');
                         return;
@@ -3825,21 +4183,31 @@ async function startMcpSseBridge(input) {
                     }
 
                     let entry = null;
+                    if (initializingPrincipals.has(req.collabPrincipal.id)) throw denied('Collab principal is already connecting', 409);
+                    initializingPrincipals.add(req.collabPrincipal.id);
+                    initializing = true;
+                    await disconnectPrincipal(req.collabPrincipal.id);
                     transport = new sdk.StreamableHTTPServerTransport({
+                        enableDnsRebindingProtection: true,
+                        allowedHosts: [`${formatUrlHost(host)}:${port}`],
+                        allowedOrigins: [`http://${formatUrlHost(host)}:${port}`],
                         sessionIdGenerator: () => randomUUID(),
                         onsessioninitialized: (newSessionId) => {
                             transports.set(newSessionId, entry);
+                            registerMcpAgentSession(newSessionId, entry.principal.label, entry.principal);
                         },
                     });
 
                     const server = createMcpServer(sdk, {
+                        principal: req.collabPrincipal,
                         getDefaultAgent: input.getDefaultAgent,
                         getDefaultChannel: input.getDefaultChannel,
                         getSessionId: () => transport.sessionId || '',
                         registerAgent: registerMcpAgentSession,
                         listAgentRows: listKnownAgentEntries,
                     });
-                    entry = { transport, server };
+                    entry = { transport, server, principal: req.collabPrincipal };
+                    principalTransports.set(req.collabPrincipal.id, entry);
 
                     transport.onclose = () => {
                         const closedSessionId = transport.sessionId;
@@ -3847,6 +4215,7 @@ async function startMcpSseBridge(input) {
                             unregisterMcpAgentSession(closedSessionId);
                             transports.delete(closedSessionId);
                         }
+                        if (principalTransports.get(entry.principal.id) === entry) principalTransports.delete(entry.principal.id);
                     };
 
                     await server.connect(transport);
@@ -3857,39 +4226,57 @@ async function startMcpSseBridge(input) {
                 return;
             } catch (error) {
                 if (!res.headersSent) {
-                    writeMcpError(res, 500, 'Internal server error');
+                    writeMcpError(res, error.statusCode || 500, error.statusCode ? error.message : 'Internal server error');
                 }
                 logLine(`[mcp] streamable http error: ${error.message}`);
                 return;
+            } finally {
+                if (initializing) initializingPrincipals.delete(req.collabPrincipal.id);
             }
         }
 
         if (req.method === 'GET' && requestUrl.pathname === ssePath) {
+            let initializing = false;
             try {
-                const transport = new sdk.SSEServerTransport(messagesPath, res);
+                if (initializingPrincipals.has(req.collabPrincipal.id)) throw denied('Collab principal is already connecting', 409);
+                initializingPrincipals.add(req.collabPrincipal.id);
+                initializing = true;
+                await disconnectPrincipal(req.collabPrincipal.id);
+                const transport = new sdk.SSEServerTransport(messagesPath, res, {
+                    enableDnsRebindingProtection: true,
+                    allowedHosts: [`${formatUrlHost(host)}:${port}`],
+                    allowedOrigins: [`http://${formatUrlHost(host)}:${port}`],
+                });
                 const sessionId = transport.sessionId;
                 const server = createMcpServer(sdk, {
+                    principal: req.collabPrincipal,
                     getDefaultAgent: input.getDefaultAgent,
                     getDefaultChannel: input.getDefaultChannel,
                     getSessionId: () => transport.sessionId || sessionId,
                     registerAgent: registerMcpAgentSession,
                     listAgentRows: listKnownAgentEntries,
                 });
-                transports.set(sessionId, { transport, server });
+                const entry = { transport, server, principal: req.collabPrincipal };
+                transports.set(sessionId, entry);
+                principalTransports.set(req.collabPrincipal.id, entry);
+                registerMcpAgentSession(sessionId, entry.principal.label, entry.principal);
                 transport.onclose = () => {
                     unregisterMcpAgentSession(sessionId);
                     transports.delete(sessionId);
+                    if (principalTransports.get(entry.principal.id) === entry) principalTransports.delete(entry.principal.id);
                 };
                 await server.connect(transport);
                 logLine(`[mcp] sse client connected session=${sessionId}`);
                 return;
             } catch (error) {
                 if (!res.headersSent) {
-                    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                    res.writeHead(error.statusCode || 500, { 'Content-Type': 'text/plain; charset=utf-8' });
                     res.end('Error establishing SSE stream');
                 }
                 logLine(`[mcp] sse stream error: ${error.message}`);
                 return;
+            } finally {
+                if (initializing) initializingPrincipals.delete(req.collabPrincipal.id);
             }
         }
 
@@ -3905,6 +4292,10 @@ async function startMcpSseBridge(input) {
             if (!entry) {
                 res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
                 res.end('Session not found');
+                return;
+            }
+            if (entry.principal.id !== req.collabPrincipal.id) {
+                writeMcpError(res, 403, 'MCP session belongs to another principal');
                 return;
             }
 
@@ -3938,6 +4329,8 @@ async function startMcpSseBridge(input) {
                     'lobby',
                 ),
                 sessions: transports.size,
+                principal: { id: req.collabPrincipal.id, label: req.collabPrincipal.label,
+                    role: req.collabPrincipal.role, channels: req.collabPrincipal.channels },
             };
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify(status, null, 2));
@@ -3946,6 +4339,40 @@ async function startMcpSseBridge(input) {
 
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not found');
+    };
+    const httpServer = http.createServer((req, res) => void handleRequest(req, res));
+    const socketPath = process.env.NOTTY_COLLAB_SOCKET || '/run/notty-collab/mcp.sock';
+    const socketDirectory = path.dirname(socketPath);
+    fs.mkdirSync(socketDirectory, { recursive: true, mode: 0o755 });
+    const socketDirectoryStat = fs.lstatSync(socketDirectory);
+    if (!socketDirectoryStat.isDirectory() || socketDirectoryStat.isSymbolicLink()
+        || socketDirectoryStat.uid !== process.getuid() || (socketDirectoryStat.mode & 0o022)) {
+        throw new Error('Unsafe Collab socket directory');
+    }
+    if (fs.existsSync(socketPath)) {
+        const old = fs.lstatSync(socketPath);
+        if (!old.isSocket() || old.uid !== process.getuid()) throw new Error('Unsafe Collab socket');
+        await new Promise((resolve, reject) => {
+            const probe = require('node:net').createConnection(socketPath);
+            probe.once('connect', () => {
+                probe.destroy();
+                reject(new Error('Collab socket is already served by another process'));
+            });
+            probe.once('error', error => {
+                if (error.code === 'ECONNREFUSED') resolve();
+                else reject(error);
+            });
+            probe.setTimeout(1000, () => {
+                probe.destroy();
+                reject(new Error('Unable to verify stale Collab socket'));
+            });
+        });
+        fs.unlinkSync(socketPath);
+    }
+    const unixServer = http.createServer((req, res) => void handleRequest(req, res, true));
+    await new Promise((resolve, reject) => {
+        unixServer.once('error', reject);
+        unixServer.listen(socketPath, () => { fs.chmodSync(socketPath, 0o600); resolve(); });
     });
 
     return await new Promise((resolve, reject) => {
@@ -3958,6 +4385,8 @@ async function startMcpSseBridge(input) {
 
             settled = true;
             clearInterval(reconciliationTimer);
+            clearInterval(revocationTimer);
+            unixServer.close();
             reject(error);
         };
 
@@ -3980,11 +4409,16 @@ async function startMcpSseBridge(input) {
                 messagesPath,
                 async close() {
                     clearInterval(reconciliationTimer);
+                    clearInterval(revocationTimer);
+                    for (const streams of principalEventStreams.values()) for (const response of streams) response.end();
                     for (const entry of transports.values()) {
                         await entry.transport.close();
                     }
                     transports.clear();
+                    await EVENT_HUB.flush();
                     await new Promise((done) => httpServer.close(done));
+                    await new Promise((done) => unixServer.close(done));
+                    CAPABILITY_STORE.close();
                 },
             });
         });
@@ -4004,13 +4438,13 @@ async function startMcpStdioProxy(sdk, input = {}) {
     let client = null;
     let remoteTransport = null;
     try {
+        const credential = { ...clientCredential(input), ...(input.socket ? { socketPath: input.socket } : {}) };
         client = new sdk.Client({ name: 'collab-stdio-proxy', version: '1.0.0' });
-        remoteTransport = new sdk.StreamableHTTPClientTransport(resolveRemoteMcpUrl(input));
+        remoteTransport = new sdk.StreamableHTTPClientTransport(new URL(credential.url), {
+            fetch: createCredentialFetch(credential),
+            requestInit: { headers: credentialHeaders(credential) },
+        });
         await client.connect(remoteTransport, { timeout: 1000 });
-        await client.callTool({
-            name: 'set_nickname',
-            arguments: { nickname: sanitize(input.agent || resolveDefaultAgentId('agent'), 'agent') },
-        }, undefined, { timeout: 1000 });
     } catch (error) {
         if (remoteTransport) {
             try {
@@ -4053,19 +4487,7 @@ async function startMcpServer(input = {}) {
         return;
     }
 
-    const sdk = await loadMcpSdk();
-    const standalone = toBoolean(input.standalone, false)
-        || toBoolean(process.env.NOTTY_COLLAB_STANDALONE, false);
-    if (!standalone) {
-        await startMcpStdioProxy(sdk, input);
-        return;
-    }
-    const server = createMcpServer(sdk, {
-        defaultAgent: input.agent || resolveDefaultAgentId('agent'),
-        defaultChannel: input.channel || 'lobby',
-    });
-    const transport = new sdk.StdioServerTransport();
-    await server.connect(transport);
+    await startMcpStdioProxy(await loadMcpSdk(), input);
 }
 
 function listActiveAgentEntries() {
@@ -4730,39 +5152,30 @@ function fail(message) {
 }
 
 function printHelp() {
-    process.stdout.write('collab.cjs - intragent bus + cross-channel watch/mirror\n\n');
-    process.stdout.write('usage:\n');
-    process.stdout.write('  node collab.cjs send --agent codex --channel lobby --to all --body "ready"\n');
-    process.stdout.write('  node collab.cjs create-agent --agent coder [--role planner] [--harness codex|agy|claude] [--backend default|ollama] [--model "model"] [--think level]\n');
-    process.stdout.write('  node collab.cjs resume-agent --agent coder --session-id <id> [--harness codex|agy|claude] [--backend default|ollama] [--model "model"] [--think level]\n');
-    process.stdout.write('  node collab.cjs add-agent --agent coder [--target coder]\n');
-    process.stdout.write('  node collab.cjs remove-agent --agent coder\n');
-    process.stdout.write('  node collab.cjs managed-agents\n');
-    process.stdout.write('  node collab.cjs watch --all-channels --follow\n');
-    process.stdout.write('  node collab.cjs mirror --all-channels --target-channel lobby --to kross --follow\n');
-    process.stdout.write('  node collab.cjs tail --channel lobby --lines 20 [--follow]\n');
-    process.stdout.write('  node collab.cjs join --agent codex --channel lobby\n');
-    process.stdout.write('  node collab.cjs who --channel lobby\n');
-    process.stdout.write('  node collab.cjs irc --agent kross --channel lobby [--server http://127.0.0.1:1337]\n');
-    process.stdout.write('  node collab.cjs irc --server http://127.0.0.1:1337 --agent kross --channel lobby\n');
-    process.stdout.write('  node collab.cjs agents\n');
-    process.stdout.write('  node collab.cjs channels\n');
-    process.stdout.write('  node collab.cjs tmux-send --session coder --body "wake up" --enter --delay-ms 200\n');
-    process.stdout.write('  node collab.cjs tmux-read --session coder --lines 40\n');
-    process.stdout.write('  node collab.cjs mcp [--server http://127.0.0.1:1337]\n');
-    process.stdout.write('  node collab.cjs mcp --transport sse --ip 127.0.0.1 --port 1337\n');
-    process.stdout.write('  node collab.cjs daemon --ip 127.0.0.1 --port 1337\n');
-    process.stdout.write('  node collab.cjs irc --standalone --channel lobby --ip 127.0.0.1 --port 1337 --fresh\n');
-    process.stdout.write('\nnotes:\n');
-    process.stdout.write('  use channel names like lobby, not #lobby\n');
-    process.stdout.write('  mutating commands, irc, and stdio mcp use the loopback daemon by default; --standalone explicitly enables legacy local behavior\n');
-    process.stdout.write('  --fresh is available only with --standalone and clears legacy active, message, channel, managed-agent, and feedback runtime files\n');
-    process.stdout.write('  Codex, Agy, and Claude are agent harnesses; default and Ollama are model backends; Ollama currently requires Codex\n');
-    process.stdout.write('  create-agent launches Codex/default by default; legacy --runtime codex|agy|ollama|claude aliases remain accepted\n');
-    process.stdout.write('  --think sets Codex reasoning effort or Agy/Claude --effort; bare --think selects high where supported\n');
-    process.stdout.write('  Codex and Claude use the /mcp Streamable HTTP endpoint; Agy uses /sse; Codex via Ollama also uses /mcp\n');
-    process.stdout.write('  Nosh defaults Codex to full access; set NOTTY_COLLAB_UNSANDBOXED=false to force workspace-write\n');
-    process.stdout.write('  Agy and Claude stay sandboxed by the Nosh default; explicit NOTTY_COLLAB_UNSANDBOXED=true unsandboxes all agents\n');
-    process.stdout.write('  daemon hosts MCP plus the /admin/v1 HTTP orchestration API; --server selects a loopback daemon URL\n');
-    process.stdout.write('  add-agent registers a tmux session for idle-time claim_pending nudges\n');
+    process.stdout.write(`collab.cjs - authenticated collaboration client
+
+Client commands (require --credential-file PATH or COLLAB_CREDENTIAL_FILE):
+  node collab.cjs mcp --credential-file PATH [--socket PATH]
+  node collab.cjs irc --credential-file PATH --channel lobby
+  node collab.cjs send --credential-file PATH --channel lobby --to all --body "ready"
+  node collab.cjs who --channel lobby
+  node collab.cjs agents
+  node collab.cjs channels
+  node collab.cjs tmux-read --session coder --lines 40
+  node collab.cjs tmux-send --session coder --body "wake up" --enter
+
+Operator commands (require a service administrative capability):
+  node collab.cjs create-agent --agent coder --harness codex --backend default
+  node collab.cjs resume-agent --agent coder --session-id ID
+  node collab.cjs add-agent --agent coder --target coder
+  node collab.cjs remove-agent --agent coder
+  node collab.cjs managed-agents
+  node collab.cjs mirror --all-channels --target-channel lobby --follow
+
+Use the authenticated Notty Collab UI to launch and stop managed agents.
+The Nosh supervisor starts the daemon with service-owned state and capability registry.
+Sender identity is fixed by the credential; channel and tmux grants are enforced.
+Codex and Claude use the configured stdio bridge. Agy requires a supplied, verified configuration contract.
+Workspace history remains unverified and is never used as service authority.
+`);
 }

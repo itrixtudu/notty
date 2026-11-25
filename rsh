@@ -959,7 +959,7 @@ async function attachLocal(sessionId, includeHistory, logDebug, options = {}) {
     createTerminalReader,
     subscribeToTerminal,
     onTerminalExit,
-    writeToTerminal,
+    writeToTerminalAudited,
     spawnTerminal
   } = module;
 
@@ -1019,6 +1019,8 @@ async function attachLocal(sessionId, includeHistory, logDebug, options = {}) {
   };
 
   let cleanedUp = false;
+  let writeTail = Promise.resolve();
+  let writeSerial = 0;
 
   let handleInput;
   let sigintHandler;
@@ -1080,18 +1082,34 @@ async function attachLocal(sessionId, includeHistory, logDebug, options = {}) {
     cleanup(0);
   });
 
+  const queueTerminalWrite = (data) => {
+    const serial = ++writeSerial;
+    process.stdin.pause();
+    writeTail = writeTail.then(() => (
+      writeToTerminalAudited(targetSessionId, data, { actor: 'human' })
+    ));
+    writeTail.then(
+      () => {
+        if (!cleanedUp && serial === writeSerial) {
+          process.stdin.resume();
+        }
+      },
+      (err) => {
+        if (!cleanedUp) {
+          console.error(`\n[rsh] Failed to write to terminal: ${err.message || err}`);
+          cleanup(1);
+        }
+      }
+    );
+  };
+
   handleInput = (chunk) => {
     if (chunk.length === 1 && chunk[0] === 0x1d) {
       console.error('\n[rsh] Detaching.');
       cleanup(0);
       return;
     }
-    try {
-      writeToTerminal(targetSessionId, chunk.toString('utf8'), { actor: 'human' });
-    } catch (err) {
-      console.error(`\n[rsh] Failed to write to terminal: ${err.message}`);
-      cleanup(1);
-    }
+    queueTerminalWrite(chunk.toString('utf8'));
   };
 
   if (process.stdin.isTTY) {
@@ -1108,11 +1126,7 @@ async function attachLocal(sessionId, includeHistory, logDebug, options = {}) {
   flush();
 
   sigintHandler = () => {
-    try {
-      writeToTerminal(targetSessionId, '\u0003', { actor: 'human' });
-    } catch {
-      cleanup(0);
-    }
+    queueTerminalWrite('\u0003');
   };
 
   sigtermHandler = () => {

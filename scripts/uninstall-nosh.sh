@@ -22,6 +22,9 @@ PURGE_CONFIG=false
 PURGE_STATE=false
 DRY_RUN=false
 YES=false
+FORCE_FULL=false
+SESSION_ARGS=()
+PRESERVE_SOURCE_BINDINGS=false
 
 usage() {
   cat <<'EOF'
@@ -30,14 +33,28 @@ Usage: nosh uninstall [options]
 Remove the current user's Nosh setup, then optionally remove Nosh Guard.
 Policy, evidence, project configuration, Docker images, and containers are
 preserved unless an explicit purge option says otherwise.
+Interactive Guard removal asks whether to purge configuration, evidence/state,
+both, or neither (default). --yes and --dry-run use only the supplied flags.
+If a standalone Guard receipt is missing, remove known incomplete-installation
+files directly, using the saved prefix, NOSH_GUARD_PREFIX, or /opt/notty.
+Configuration and evidence are preserved unless selected for purge.
+Full host removal also removes verified system-wide completion from this source.
+User-only removal and prepared reinstalls preserve the shared completion file.
 
 Options:
-  --user-only       remove only managed user launchers/configuration and TUI venv
+  --user-only       remove managed user launchers/configuration, TUI venv, and source bindings
+  --preserve-source-bindings
+                    retain workspace/source identities during a prepared reinstall
   --guard           also remove the privileged Guard installation
   --purge-config    with --guard, remove Guard configuration
   --purge-state     with --guard, permanently remove Guard evidence and state
   --dry-run         print the verified removal plan without changing anything
-  --yes             confirm non-destructive phases noninteractively
+  --clear-session-attributes / --keep-session-attributes
+                    choose whether to clear append-only flags in the session tree
+  --yes             confirm removal, incomplete-install cleanup, and supplied purges
+  --force-full      purge all Nosh/Notty user config, data, state and caches,
+                    /opt/notty, Guard config/state, and managed launchers;
+                    accept all confirmations (sudo may authenticate)
   -h, --help        show this help
 EOF
 }
@@ -46,12 +63,15 @@ die() { printf 'nosh uninstall: %s\n' "$*" >&2; exit 1; }
 
 while (($#)); do
   case $1 in
+    --clear-session-attributes|--keep-session-attributes) SESSION_ARGS+=("$1") ;;
     --user-only) USER_ONLY=true ;;
+    --preserve-source-bindings) PRESERVE_SOURCE_BINDINGS=true ;;
     --guard) REMOVE_GUARD=true ;;
     --purge-config) PURGE_CONFIG=true; REMOVE_GUARD=true ;;
     --purge-state) PURGE_STATE=true; REMOVE_GUARD=true ;;
     --dry-run) DRY_RUN=true ;;
     --yes) YES=true ;;
+    --force-full) FORCE_FULL=true; YES=true; REMOVE_GUARD=true; PURGE_CONFIG=true; PURGE_STATE=true ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
   esac
@@ -60,16 +80,20 @@ done
 
 [[ $USER_ONLY == false || $REMOVE_GUARD == false ]] \
   || die '--user-only conflicts with Guard and purge options'
+[[ $FORCE_FULL == false || $PRESERVE_SOURCE_BINDINGS == false ]] \
+  || die '--force-full conflicts with --preserve-source-bindings'
 [[ -z ${SUDO_UID:-}${SUDO_GID:-}${SUDO_USER:-} ]] \
   || die 'run this command as the configured user, not through sudo'
 
 CONFIG_HOME=${XDG_CONFIG_HOME:-${HOME:?HOME is required}/.config}
 DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
-[[ $CONFIG_HOME == /* && $CONFIG_HOME != / && $DATA_HOME == /* && $DATA_HOME != / ]] \
-  || die 'XDG configuration and data homes must be absolute paths other than /'
+STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}
+[[ $CONFIG_HOME == /* && $CONFIG_HOME != / && $DATA_HOME == /* && $DATA_HOME != / \
+    && $STATE_HOME == /* && $STATE_HOME != / ]] \
+  || die 'XDG configuration, data, and state homes must be absolute paths other than /'
 CONFIG=$CONFIG_HOME/nosh/paths.conf
 IMAGE_CONFIG=$CONFIG_HOME/nosh/policy-review-images.conf
-TUI_ROOT=$DATA_HOME/nosh/tui
+SOURCE_BINDINGS=$STATE_HOME/nosh/setup/source-bindings
 BIN_DIR=''
 NOSH_BIN=''
 GUARD_BIN=''
@@ -127,7 +151,7 @@ validate_image_config() {
     key=${line%%=*}; value=${line#*=}; ((count += 1))
     case $key in
       SCHEMA_VERSION) [[ $value == 1 ]] || die 'unsupported Policy Review image configuration schema' ;;
-      NOSH_POLICY_TOOLING_IMAGE|NOSH_POLICY_REVIEW_UI_IMAGE)
+      NOSH_POLICY_TOOLING_IMAGE)
         [[ $value =~ ^sha256:[a-f0-9]{64}$ ]] || die "invalid image digest in $IMAGE_CONFIG"
         ;;
       *) die "unknown Policy Review image configuration key: $key" ;;
@@ -135,27 +159,99 @@ validate_image_config() {
     [[ ! -v seen[$key] ]] || die "duplicate Policy Review image configuration key: $key"
     seen[$key]=1
   done <"$IMAGE_CONFIG"
-  [[ $count == 3 && -v seen[SCHEMA_VERSION] && -v seen[NOSH_POLICY_TOOLING_IMAGE] \
-      && -v seen[NOSH_POLICY_REVIEW_UI_IMAGE] ]] \
+  [[ $count == 2 && -v seen[SCHEMA_VERSION] && -v seen[NOSH_POLICY_TOOLING_IMAGE] ]] \
     || die "incomplete Policy Review image configuration: $IMAGE_CONFIG"
 }
 
+# Full purge targets application namespaces only, never their shared parents.
+FULL_USER_PATHS=()
+FULL_SYSTEM_PATHS=(/opt/notty /etc/nosh-guard /var/lib/nosh-guard)
+if [[ $FORCE_FULL == true ]]; then
+  [[ $HOME == /* && $HOME != / ]] || die 'full purge requires an absolute HOME other than /'
+  for base in "$HOME/.config" "$HOME/.local" "$HOME/.local/share" "$HOME/.local/state" \
+              "$HOME/.cache" "$CONFIG_HOME" "$DATA_HOME" "$STATE_HOME" "${XDG_CACHE_HOME:-$HOME/.cache}"; do
+    [[ $base == /* && $base != / ]] || die 'full purge requires absolute application parent paths other than /'
+    FULL_USER_PATHS+=("$base/nosh" "$base/notty")
+  done
+  # Validate every target before deleting anything. Redirected paths and
+  # mounted subtrees are refused, including symlinked application roots.
+  python3 -I -S - "${FULL_USER_PATHS[@]}" "${FULL_SYSTEM_PATHS[@]}" <<'PY_CHECK'
+import os
+from pathlib import Path
+import re
+import sys
+mounts = []
+for line in Path('/proc/self/mountinfo').read_text().splitlines():
+    mounts.append(Path(re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), line.split()[4])))
+for raw in sys.argv[1:]:
+    path = Path(raw)
+    if str(path) != os.path.normpath(raw) or '..' in path.parts or path.resolve() != path:
+        raise SystemExit('nosh uninstall: refusing redirected purge path: ' + raw)
+    if not path.is_symlink() and any(mount == path or path in mount.parents for mount in mounts):
+        raise SystemExit('nosh uninstall: unmount application storage before full purge: ' + raw)
+PY_CHECK
+fi
+
+finish_full_purge() {
+  [[ $FORCE_FULL == true ]] || return 0
+  # Run only after successful Guard removal. A failure remains visible/retryable.
+  sudo rm -rf --one-file-system -- "${FULL_SYSTEM_PATHS[@]}"
+  remove_user_setup
+  for target in "${FULL_USER_PATHS[@]}"; do
+    rm -rf --one-file-system -- "$target"
+  done
+  printf '%s\n' 'Full purge complete: Nosh/Notty user directories, /opt/notty, and Guard config/state removed.'
+}
+
 read_paths_config
+if [[ $FORCE_FULL == true && -z $BIN_DIR ]]; then
+  BIN_DIR=$HOME/.local/bin
+  NOSH_BIN=$REPO_ROOT/scripts/nosh.sh
+  GUARD_BIN=$REPO_ROOT/bin/nosh-guard
+  for launcher in nosh nosh-guard; do
+    target=$BIN_DIR/$launcher
+    [[ -L $target ]] || continue
+    link=$(readlink "$target")
+    case "$link" in
+      "$REPO_ROOT/scripts/nosh.sh"|"$REPO_ROOT/bin/nosh-guard"|/usr/lib/notty/nosh/scripts/nosh.sh|/usr/lib/notty/nosh/bin/nosh-guard|/opt/notty/bin/nosh-guard)
+        if [[ $launcher == nosh ]]; then NOSH_BIN=$link; else GUARD_BIN=$link; fi ;;
+    esac
+  done
+fi
 if [[ -n $BIN_DIR ]]; then
   validate_managed_link "$BIN_DIR/nosh" "$NOSH_BIN"
   validate_managed_link "$BIN_DIR/nosh-guard" "$GUARD_BIN"
 fi
 validate_optional_user_file "$IMAGE_CONFIG"
 validate_image_config
-if [[ -e $TUI_ROOT || -L $TUI_ROOT ]]; then
-  [[ -d $TUI_ROOT && ! -L $TUI_ROOT ]] || die "refusing unsafe TUI environment removal: $TUI_ROOT"
-  [[ $(stat -Lc '%u' -- "$TUI_ROOT") == "$(id -u)" ]] || die "TUI environment is not owned by the current user: $TUI_ROOT"
-fi
+# Source bindings are disposable installation identities, not project policies
+# or evidence. Refuse redirected or shared paths before removing any user setup.
+for directory in "$STATE_HOME/nosh" "$STATE_HOME/nosh/setup" "$SOURCE_BINDINGS"; do
+  [[ -e $directory || -L $directory ]] || continue
+  [[ -d $directory && ! -L $directory ]] \
+    || die "refusing unsafe source binding directory: $directory"
+  [[ $(stat -Lc '%u' -- "$directory") == "$(id -u)" ]] \
+    || die "source binding directory is not owned by the current user: $directory"
+  mode=$(stat -Lc '%a' -- "$directory")
+  (( (8#$mode & 0022) == 0 )) \
+    || die "source binding directory is writable by others: $directory"
+done
+
 
 printf '%s\n' 'User removal plan:'
 [[ -z $BIN_DIR ]] || printf '  launcher: %s\n  launcher: %s\n' "$BIN_DIR/nosh" "$BIN_DIR/nosh-guard"
-printf '  config:   %s\n  config:   %s\n  TUI venv: %s\n' "$CONFIG" "$IMAGE_CONFIG" "$TUI_ROOT"
-printf '%s\n' '  preserved: policies, evidence, signing state, Docker data, and repository .nosh files'
+printf '  config:   %s\n  config:   %s\n' "$CONFIG" "$IMAGE_CONFIG"
+if [[ $PRESERVE_SOURCE_BINDINGS == true ]]; then
+  printf '  preserved source bindings: %s\n' "$SOURCE_BINDINGS"
+else
+  printf '  source bindings: %s (reinstall will register fresh identities)\n' "$SOURCE_BINDINGS"
+fi
+if [[ $FORCE_FULL == true ]]; then
+  printf '  full purge: %s\n' "${FULL_USER_PATHS[@]}" "${FULL_SYSTEM_PATHS[@]}"
+  printf '%s\n' '  preserved: host agent profiles (including ~/.codex), Docker data, and repository .nosh files'
+else
+  printf '%s\n' '  preserved: policies, evidence, signing state, Docker data, and repository .nosh files'
+fi
 
 confirm() {
   local prompt=$1 answer
@@ -165,44 +261,119 @@ confirm() {
   [[ $answer == y || $answer == Y ]]
 }
 
-if [[ $DRY_RUN == false ]]; then
-  confirm 'Remove the verified user setup?' || { printf '%s\n' 'User uninstall cancelled.'; exit 0; }
+remove_completion() {
+  [[ $PRESERVE_SOURCE_BINDINGS == false ]] || return 0
+  [[ -e /etc/bash_completion.d/nosh || -L /etc/bash_completion.d/nosh ]] || return 0
+  local args=(remove --source-root "$REPO_ROOT")
+  [[ $DRY_RUN == false ]] || args+=(--dry-run)
+  python3 -I -S "$REPO_ROOT/scripts/nosh-bash-completion.py" "${args[@]}"
+}
+
+remove_user_setup() {
   if [[ -n $BIN_DIR ]]; then
     [[ ! -L $BIN_DIR/nosh ]] || unlink "$BIN_DIR/nosh"
     [[ ! -L $BIN_DIR/nosh-guard ]] || unlink "$BIN_DIR/nosh-guard"
   fi
   [[ ! -f $CONFIG ]] || unlink "$CONFIG"
   [[ ! -f $IMAGE_CONFIG ]] || unlink "$IMAGE_CONFIG"
-  if [[ -d $TUI_ROOT && ! -L $TUI_ROOT ]]; then
-    rm -rf -- "$TUI_ROOT"
+
+  if [[ $PRESERVE_SOURCE_BINDINGS == false && -d $SOURCE_BINDINGS && ! -L $SOURCE_BINDINGS ]]; then
+    rm -rf -- "$SOURCE_BINDINGS"
   fi
   printf '%s\n' 'Removed the verified user setup.'
+}
+
+if [[ $DRY_RUN == false && $FORCE_FULL == false ]]; then
+  confirm 'Remove the verified user setup?' || { printf '%s\n' 'User uninstall cancelled.'; exit 0; }
+  remove_user_setup
 fi
 
 [[ $USER_ONLY == false ]] || exit 0
-if [[ $REMOVE_GUARD == false && -t 0 ]]; then
+if [[ $REMOVE_GUARD == false && $DRY_RUN == false && $YES == false && -t 0 ]]; then
   confirm 'Continue with privileged Nosh Guard removal?' && REMOVE_GUARD=true
 fi
 [[ $REMOVE_GUARD == true ]] || { printf '%s\n' 'Nosh Guard was preserved.'; exit 0; }
 
-if [[ $PURGE_CONFIG == true || $PURGE_STATE == true ]]; then
-  printf '%s\n' 'PURGE REQUESTED: Guard configuration and/or evidence will be permanently deleted.' >&2
+if [[ $DRY_RUN == false && $YES == false && -t 0 \
+    && $PURGE_CONFIG == false && $PURGE_STATE == false ]]; then
+  printf '%s\n' \
+    'What should be purged with Nosh Guard?' \
+    '  0) Nothing — preserve Guard configuration and evidence/state' \
+    '  1) Configuration — installed adapter/version files and network contract' \
+    '  2) Evidence and state — /var/lib/nosh-guard' \
+    '  3) Both - clean Guard and Config' \
+    'Project setup, Docker images, and containers are preserved.'
+  while true; do
+    read -r -p 'Purge [0]: ' purge_choice \
+      || { printf '\nGuard removal cancelled.\n'; exit 0; }
+    case $purge_choice in
+      ''|0) break ;;
+      1) PURGE_CONFIG=true; break ;;
+      2) PURGE_STATE=true; break ;;
+      3) PURGE_CONFIG=true; PURGE_STATE=true; break ;;
+      *) printf '%s\n' 'Choose 0, 1, 2, or 3.' ;;
+    esac
+  done
+fi
+
+if [[ $DRY_RUN == false && ( $PURGE_CONFIG == true || $PURGE_STATE == true ) ]]; then
+  [[ $PURGE_CONFIG == false ]] || printf '%s\n' 'PURGE REQUESTED: Guard configuration will be permanently deleted.' >&2
+  [[ $PURGE_STATE == false ]] || printf '%s\n' 'PURGE REQUESTED: Guard evidence and state will be permanently deleted.' >&2
   if [[ $YES == false ]]; then
-    read -r -p 'Type PURGE to continue: ' purge_answer
+    read -r -p 'Type PURGE to continue: ' purge_answer \
+      || { printf '\nGuard purge cancelled.\n'; exit 0; }
     [[ $purge_answer == PURGE ]] || { printf '%s\n' 'Guard purge cancelled.'; exit 0; }
   fi
 fi
 
-if command -v dpkg-query >/dev/null 2>&1 \
-    && dpkg-query -W -f='${Status}' notty-nosh 2>/dev/null | grep -q 'install ok installed' \
-    && dpkg-query -S /opt/notty/bin/nosh-guard 2>/dev/null | grep -q '^notty-nosh:'; then
-  PACKAGE_REMOVAL=true
+if command -v dpkg-query >/dev/null 2>&1; then
+  package_status=''
+  if package_status=$(dpkg-query -W -f='${Status}' notty-nosh 2>/dev/null); then
+    read -r package_want package_error package_state package_extra <<<"$package_status"
+    [[ -n $package_want && -n $package_error && -n $package_state && -z $package_extra ]] \
+      || die 'cannot determine notty-nosh package ownership; repair the package database first'
+    case $package_state in
+      not-installed) ;;
+      config-files) [[ $PURGE_CONFIG == false ]] || PACKAGE_REMOVAL=true ;;
+      *) PACKAGE_REMOVAL=true ;;
+    esac
+  else
+    package_result=$?
+    [[ $package_result == 1 ]] \
+      || die 'cannot determine notty-nosh package ownership; repair the package database first'
+  fi
+fi
+
+if [[ $PACKAGE_REMOVAL == true ]]; then
   package_action=remove
   [[ $PURGE_CONFIG == false ]] || package_action=purge
   command=(sudo apt-get "$package_action" notty-nosh)
+  [[ $YES == false ]] || command+=(--yes)
 else
   receipt=/etc/nosh-guard-install-layout.conf
-  [[ -f $receipt && ! -L $receipt ]] || die 'Guard installation receipt is unavailable; privileged files were not changed'
+  if [[ ! -e $receipt && ! -L $receipt ]]; then
+    cleanup_prefix=${GUARD_PREFIX:-${NOSH_GUARD_PREFIX:-/opt/notty}}
+    command=(sudo bash "$REPO_ROOT/scripts/install-nosh-guard-host-bundle.sh"
+             uninstall --prefix "$cleanup_prefix" --incomplete)
+    [[ $PURGE_CONFIG == false ]] || command+=(--purge-config)
+    [[ $PURGE_STATE == false ]] || command+=(--purge-state)
+    command+=("${SESSION_ARGS[@]}")
+    [[ $YES == false ]] || command+=(--yes)
+    printf '%s\n' 'Guard receipt is missing. Removing known incomplete-installation files directly.'
+    printf 'Incomplete Guard cleanup command:'; printf ' %q' "${command[@]}"; printf '\n'
+    if [[ $DRY_RUN == true ]]; then
+      remove_completion
+      printf '%s\n' 'No changes made. Root ownership, paths, and service prefix will be checked before cleanup.'
+      exit 0
+    fi
+    confirm 'Run the privileged Guard cleanup command?' \
+      || { printf '%s\n' 'Guard cleanup cancelled.'; exit 0; }
+    remove_completion
+    "${command[@]}"
+    finish_full_purge
+    exit 0
+  fi
+  [[ -f $receipt && ! -L $receipt ]] || die 'Guard installation receipt is unavailable or unsafe; removal was not attempted'
   [[ $(stat -Lc '%u %a %h' -- "$receipt") == '0 644 1' ]] \
     || die 'Guard installation receipt has unsafe ownership or mode'
   [[ $(sed -n '/^\(SCHEMA_VERSION\|NOSH_GUARD_PREFIX\|MANIFEST_SHA256\)=/!p' "$receipt" | wc -l) == 0 ]] \
@@ -220,23 +391,32 @@ else
   [[ ${installer_metadata%% *} == 0 && ${installer_metadata##* } == 1 ]] \
     && (( (8#$installer_mode & 8#22) == 0 )) \
     || die 'verified Guard uninstaller has unsafe ownership or mode'
-  command=(sudo "$installer" uninstall --prefix "$receipt_prefix")
+  command=(sudo "$installer" uninstall --prefix "$receipt_prefix" "${SESSION_ARGS[@]}")
   [[ $PURGE_CONFIG == false ]] || command+=(--purge-config)
   [[ $PURGE_STATE == false ]] || command+=(--purge-state)
+  [[ $YES == false ]] || command+=(--yes)
 fi
 
 printf 'Guard removal command:'; printf ' %q' "${command[@]}"; printf '\n'
 if [[ $PACKAGE_REMOVAL == true && $PURGE_STATE == true ]]; then
   printf '%s\n' 'After package removal: permanently remove /var/lib/nosh-guard'
 fi
-[[ $DRY_RUN == false ]] || exit 0
+if [[ $DRY_RUN == true ]]; then
+  remove_completion
+  exit 0
+fi
 confirm 'Run the privileged Guard removal command?' || { printf '%s\n' 'Nosh Guard was preserved.'; exit 0; }
+# Remove before package deletion can remove the helper itself. Prepared
+# reinstalls retain the shared completion and its original source tag.
+remove_completion
 if [[ $PACKAGE_REMOVAL == true ]]; then
   "${command[@]}"
   if [[ $PURGE_STATE == true ]]; then
     sudo rm -rf -- /var/lib/nosh-guard
     printf '%s\n' 'Permanently removed /var/lib/nosh-guard evidence and state.'
   fi
+  finish_full_purge
   exit 0
 fi
-exec "${command[@]}"
+"${command[@]}"
+finish_full_purge

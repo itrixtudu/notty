@@ -17,7 +17,7 @@ function response() {
   };
 }
 
-async function call(handler, body, host = '172.24.0.2:3000') {
+async function call(handler, body, host = '127.0.0.1:3000') {
   const request = new EventEmitter();
   request.method = 'POST';
   request.headers = { host };
@@ -38,7 +38,7 @@ function setup(t) {
   const decisions = path.join(root, 'decisions');
   fs.mkdirSync(decisions, { mode: 0o700 });
   fs.chmodSync(decisions, 0o700);
-  fs.writeFileSync(attestation, JSON.stringify({ schemaVersion: 1, uiOrigin: 'http://172.24.0.2:3000', graphOrigin: 'http://172.24.0.3:43117' }), { mode: 0o600 });
+  fs.writeFileSync(attestation, JSON.stringify({ schemaVersion: 2, uiOrigin: 'http://127.0.0.1:3000', graphOrigin: 'http://127.0.0.1:3000' }), { mode: 0o600 });
   fs.chmodSync(attestation, 0o600);
   const old = { attestation: process.env.NOTTY_POLICY_REVIEW_ATTESTATION_FILE, decisions: process.env.NOTTY_POLICY_REVIEW_DECISIONS_DIR };
   process.env.NOTTY_POLICY_REVIEW_ATTESTATION_FILE = attestation;

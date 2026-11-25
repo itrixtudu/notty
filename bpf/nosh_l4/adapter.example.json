@@ -6,13 +6,13 @@
     "enforce"
   ],
   "health": {
-    "command": "/usr/local/libexec/nosh-guard/nosh-l4-loader",
+    "command": "/opt/notty/libexec/nosh-guard/nosh-l4-loader",
     "args": [
       "health"
     ]
   },
   "attach": {
-    "command": "/usr/local/libexec/nosh-guard/nosh-l4-loader",
+    "command": "/opt/notty/libexec/nosh-guard/nosh-l4-loader",
     "args": [
       "run",
       "--cgroup",

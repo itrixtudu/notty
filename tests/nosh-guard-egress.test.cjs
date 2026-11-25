@@ -587,7 +587,7 @@ test('managed runner access stays on a root-only Unix control proxy', async (t) 
     'utf8',
   );
   const managedGatewaySource = fs.readFileSync(
-    path.join(appRoot, 'scripts', 'nosh-guard-egress-gateway.mjs'),
+    path.join(appRoot, 'lib', 'guardd', 'cli', 'egress-gateway.mjs'),
     'utf8',
   );
   assert.doesNotMatch(
@@ -652,7 +652,7 @@ test('managed runner access stays on a root-only Unix control proxy', async (t) 
 
 test('trusted egress image ABI is pinned and rejects stale images before Docker mutation', async (t) => {
   assert.match(
-    fs.readFileSync(path.join(appRoot, 'Dockerfile.nosh-egress'), 'utf8'),
+    fs.readFileSync(path.join(appRoot, 'docker/Dockerfile.nosh-egress'), 'utf8'),
     /^LABEL io\.notty\.guard\.egress-abi="1"$/m,
   );
   const {
@@ -772,7 +772,7 @@ test('missing trusted egress image fails before Docker mutation', async (t) => {
       assert.ok(error.message.includes(JSON.stringify(image)));
       assert.match(
         error.message,
-        /docker build -f Dockerfile\.nosh-egress -t nosh-guard-egress:0\.1 \./,
+        /docker build -f docker\/Dockerfile\.nosh-egress -t nosh-guard-egress:0\.1 \./,
       );
       assert.match(error.message, /NOSH_GUARD_EGRESS_IMAGE/);
       assert.match(

@@ -7,12 +7,12 @@ const test = require('node:test');
 
 const appRoot = path.resolve(__dirname, '..');
 const dockerfile = fs.readFileSync(
-  path.join(appRoot, 'Dockerfile.nosh'),
+  path.join(appRoot, 'docker/Dockerfile.nosh'),
   'utf8',
 );
 
 test('the common Nosh image avoids recursive ownership rewrites', () => {
-  const [baseStage] = dockerfile.split(/^FROM base AS local$/m);
+  const [baseStage] = dockerfile.split(/^FROM feature-antigravity AS local$/m);
   const stateSetupStart = baseStage.indexOf(
     '# Preserve the small runtime state roots',
   );

@@ -22,6 +22,8 @@ import {
 import { getMcpToolset, getToolsetMode } from './lib/mcpToolset.js';
 import { registerExternalWsServer } from './lib/standaloneWsServer.js';
 import { createMcpServer } from './lib/createMcpServer.js';
+import { registerAuditHttpRoutes } from './lib/auditHttpApi.js';
+import { recordAuditEvent } from './lib/auditClient.js';
 import { listenHttpServer } from './lib/httpServerListen.js';
 import {
   createMcpHttpCallHandler,
@@ -47,9 +49,8 @@ import {
 import { getSpawnOtpSummary } from './lib/mcpSpawnOtp.js';
 import {
   getTerminalSummary,
-  killTerminal,
-  listTerminals,
-  spawnTrustedTerminal
+  spawnTrustedTerminal,
+  stopTerminalsAndWaitForAudit
 } from './lib/terminalManager.js';
 import { isTerminalLockdownEnabled } from './lib/lockdown.js';
 import {
@@ -340,6 +341,11 @@ try {
 async function startStdioServer() {
   console.error('[notty] Starting MCP server in stdio mode');
   try {
+    await recordAuditEvent({
+      source: 'notty.runtime',
+      eventType: 'runtime.starting',
+      payload: { component: 'server', transport: 'stdio' },
+    });
     const server = createMcpServer();
     const transport = new StdioServerTransport();
     await server.connect(transport);
@@ -361,6 +367,12 @@ async function startStandaloneSseServer() {
     process.env.NOTTY_TRUSTED_HOSTS
   ];
   console.error('[notty] Starting MCP server in standalone SSE mode');
+
+  await recordAuditEvent({
+    source: 'notty.runtime',
+    eventType: 'runtime.starting',
+    payload: { component: 'server', transport: 'sse' },
+  });
 
   const app = express();
   const allowedOrigin = process.env.ALLOWED_ORIGIN;
@@ -441,6 +453,11 @@ async function startNextServer() {
     process.env.NOTTY_TRUSTED_HOSTS
   ];
   process.env.NOTTY_INTEGRATED_SERVER = 'true';
+  await recordAuditEvent({
+    source: 'notty.runtime',
+    eventType: 'runtime.starting',
+    payload: { component: 'server', transport: 'http' },
+  });
   const nextApp = next({ dev, dir: nextDir, hostname: publicHost, port });
   let nextRequestHandler = null;
   let nextUpgradeHandler = null;
@@ -631,6 +648,7 @@ async function startNextServer() {
   // OAuth protocol and MCP transports have their own authentication policy.
   // Basic authentication applies only to the remaining browser/UI and REST surface.
   app.use(authentication.basicMiddleware);
+  registerAuditHttpRoutes(app);
 
   ensureLockdownSession();
   registerTerminalHttpRoutes(app, {
@@ -650,6 +668,7 @@ async function startNextServer() {
   });
   copilotManager = createCopilotManager({
     workspaceRoot: TERMINAL_WORKDIR,
+    brokerSocketPath: copilotBroker.socketPath,
     brokerUrlResolver: (bindingId, role, runtime, accessToken) => (
       copilotBroker.urlFor(bindingId, role, runtime, accessToken)
     )
@@ -694,15 +713,10 @@ async function startNextServer() {
         } catch (error) {
           failures.push(error);
         }
-        for (const terminal of listTerminals()) {
-          if (!terminal.alive) {
-            continue;
-          }
-          try {
-            killTerminal(terminal.terminal_uuid);
-          } catch (error) {
-            failures.push(error);
-          }
+        try {
+          await stopTerminalsAndWaitForAudit({ timeoutMs: 15_000 });
+        } catch (error) {
+          failures.push(error);
         }
         try {
           await copilotBroker?.close();

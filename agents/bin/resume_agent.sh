@@ -13,6 +13,9 @@ usage:
   agents/bin/resume_agent.sh --agent <name> --session-id <id> [--role <role>] [--harness codex|agy|claude] [--backend default|ollama] [--model <model>] [--think <level>]
 
 notes:
+  - requires a service operator credential in COLLAB_CREDENTIAL_FILE; use the Notty Collab UI normally
+  - forwards to the authenticated service; no local runtime fallback
+  - Agy is unavailable until its authenticated MCP configuration is verified
   - resumes Codex, Agy, or Claude in a detached tmux session named <name>
   - Ollama is a Codex model backend and requires --model
   - --runtime codex|agy|ollama|claude remains as a legacy alias

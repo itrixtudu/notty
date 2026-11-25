@@ -471,6 +471,10 @@ compare_deployed \
   "$PREFIX/libexec/nosh-guard/nosh-egress-loader" \
   755
 compare_deployed \
+  "$CURRENT_ROOT/payload/libexec/nosh-guard/nosh-sessions-monitor" \
+  "$PREFIX/libexec/nosh-guard/nosh-sessions-monitor" \
+  755
+compare_deployed \
   "$CURRENT_ROOT/payload/libexec/nosh-guard/nosh_egress.bpf.o" \
   "$PREFIX/libexec/nosh-guard/nosh_egress.bpf.o" \
   644
@@ -535,6 +539,7 @@ for documentation in \
   LICENSE \
   THIRD_PARTY_NOTICES.md \
   NODE_LICENSE \
+  nosh-sessions.md \
   nosh-bpf-0BSD.txt \
   nosh-bpf-GPL-2.0-only.txt
 do

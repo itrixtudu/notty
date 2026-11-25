@@ -13,13 +13,15 @@ HARNESS=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # The full suite can also exercise a committed baseline from before relocation.
 LAUNCHER_DIR="$REPO/scripts"
 [[ -f "$LAUNCHER_DIR/nosh.sh" ]] || LAUNCHER_DIR="$REPO"
+LAUNCHER_INSTALLER="$LAUNCHER_DIR/install-nosh-launchers.sh"
 [[ $RESULTS == /home/noshqemu/results && ! -L $RESULTS ]] || exit 2
-case "$ACTION" in install|smoke|full|verify|cleanup) ;; *) exit 2 ;; esac
+case "$ACTION" in install|smoke|full|verify|cleanup|matrix|matrix-case|matrix-gateway) ;; *) exit 2 ;; esac
 REV=$(git -C "$REPO" rev-parse HEAD)
 STATE="$HOME/.cache/nosh-qemu/$REV"
 OUT="$RESULTS/$REV"
 IMAGE="nosh-qemu:${REV:0:12}"
-GUARD=/usr/local/bin/nosh-guard
+GUARD_PREFIX=/opt/notty
+GUARD="$GUARD_PREFIX/bin/nosh-guard"
 WORK="$STATE/workspace"
 APPROVED=198.18.0.1
 REJECTED=198.18.0.2
@@ -67,6 +69,7 @@ finish() {
   fi
   if [[ -n $FIXTURE_PID ]]; then kill "$FIXTURE_PID" 2>/dev/null || true; wait "$FIXTURE_PID" 2>/dev/null || true; fi
   if [[ $INTERFACE_OWNED == true ]]; then sudo -n ip link delete nqemu-fixture || result=1; fi
+  if declare -F matrix_cleanup >/dev/null; then matrix_cleanup || result=1; fi
   # Private signing material is never an evidence artifact.
   if [[ -d $STATE/roles ]]; then rm -rf -- "$STATE/roles"; fi
   sudo -n journalctl --unit nosh-guardd.service --no-pager --output short-iso \
@@ -124,12 +127,15 @@ tooling() {
     "${ROLE_MOUNT[@]}" --entrypoint /usr/local/bin/node "$IMAGE_ID" "$@"
 }
 ROLE_MOUNT=()
+MATRIX_TOOL_OPTIONS=()
 
 installer() {
   local bundle
   bundle=$(cat "$STATE/installer-path")
   [[ $bundle == "$STATE"/bundle/*/install.sh && -f $bundle ]] || fail 'missing extracted installer'
-  sudo -n bash "$bundle" "$@"
+  # Keep baseline and candidate bundles at the same prefix even when their
+  # historical installer defaults differ.
+  sudo -n bash "$bundle" "$@" --prefix "$GUARD_PREFIX"
 }
 
 expected_manifest() {
@@ -182,7 +188,7 @@ install_guest() {
       >"$OUT/upgrade.json"
     record upgrade-preservation passed 'operator configuration and evidence markers survived candidate installation'
   fi
-  (cd "$REPO"; bash "$LAUNCHER_DIR/setup-nosh.sh" --require-guard --replace-links)
+  (cd "$REPO"; bash "$LAUNCHER_INSTALLER" --require-guard --replace-links)
   (cd "$REPO"; TARGET=base IMAGE_NAME="$IMAGE" bash "$LAUNCHER_DIR/build-nosh.sh")
   image_identity
   jq -n --arg commit "$REV" --arg image "$IMAGE_ID" --arg manifest "$(expected_manifest)" \
@@ -195,7 +201,7 @@ verify_guest() {
   installer verify --deep
   assert_installed_identity
   sudo -n systemctl is-active --quiet nosh-guardd.service
-  (cd "$REPO"; bash "$LAUNCHER_DIR/setup-nosh.sh" --check --require-guard)
+  (cd "$REPO"; bash "$LAUNCHER_INSTALLER" --check --require-guard)
   if [[ -f $STATE/activated ]]; then
     guard ebpf status --workdir "$WORK" --json >"$OUT/activation-after-boot.json"
     local before after
@@ -221,7 +227,7 @@ pid, fd = pty.fork()
 if pid == 0:
     os.execv('/bin/bash', ['bash', launcher, 'start', '--security-mode', 'legacy',
         '--image', image, '--workdir', work, '--name', name, '--persist', '--start-app',
-        '--no-collab', '--no-oauth', '--no-otp', '--publish', '127.0.0.1:3000'])
+        '--agents', 'none', '--no-collab', '--no-oauth', '--no-otp', '--publish', '127.0.0.1:3000'])
 deadline, sent, reaped = time.monotonic() + 180, False, False
 def capture_owned_container():
     state = subprocess.run(['docker', 'inspect', '--format', '{{.Id}} {{.State.Running}}', name],
@@ -297,13 +303,22 @@ fixture_start() {
 probe() {
   local container=$1 address=$2 expected=$3 before after status=0 body
   before=$(jq -er --arg address "$address" '.[$address]' "$STATE/fixture/counts.json")
-  body=$(docker exec "$container" curl --noproxy '*' --silent --show-error --fail \
-    --connect-timeout 3 --max-time 5 "http://$address:$FIXTURE_PORT/") || status=$?
+  # Python is part of the runner contract; curl is not present in lean RUN images.
+  # Disable environment proxies so the observed connection reaches this exact IP.
+  body=$(docker exec "$container" python3 -c '
+import sys, urllib.request
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(sys.argv[1], timeout=5) as response:
+    sys.stdout.write(response.read().decode("utf-8"))
+' "http://$address:$FIXTURE_PORT/") || status=$?
   after=$(jq -er --arg address "$address" '.[$address]' "$STATE/fixture/counts.json")
   if [[ $expected == allow ]]; then
     [[ $status == 0 && $body == "$address" && $after -gt $before ]] || fail "expected successful $address request"
   else
     [[ $status != 0 && $after == "$before" ]] || fail "denied $address reached its fixture"
+  fi
+  if declare -F matrix_record_probe >/dev/null; then
+    matrix_record_probe "$address" "$expected" "$status" "$before" "$after"
   fi
 }
 
@@ -325,7 +340,7 @@ copy_evidence() {
 learn() {
   local label=$1 both=$2 name="nosh-qemu-${REV:0:12}-$1" container=''
   sudo -n -- "$GUARD" net learn --workdir "$WORK" --image "$IMAGE_ID" --name "$name" \
-    --no-start-app --no-collab --duration 45 --json >"$OUT/$label.json" &
+    --no-start-app --no-collab "${MATRIX_TOOL_OPTIONS[@]}" --duration 45 --json >"$OUT/$label.json" &
   LEARN_PID=$!
   for ((attempt=0; attempt<300; attempt++)); do
     container=$(docker inspect --format '{{if and .State.Running (not .State.Paused)}}{{.Id}}{{end}}' "$name" 2>/dev/null || true)
@@ -334,6 +349,7 @@ learn() {
     sleep 0.2
   done
   [[ $container =~ ^[a-f0-9]{64}$ ]] || fail 'learning runner was not released'
+  if declare -F matrix_probe_tools >/dev/null; then matrix_probe_tools "$container"; fi
   probe "$container" "$APPROVED" allow
   if [[ $both == true ]]; then probe "$container" "$REJECTED" allow; fi
   wait "$LEARN_PID"
@@ -357,9 +373,11 @@ audit_guest() {
   profile=$(jq -er '.profileDirectory' "$OUT/learn-approved.json")
   guard run --action start --mode egress-audit --workdir "$WORK" --image "$IMAGE_ID" \
     --name "nosh-qemu-${REV:0:12}-audit" --profile-dir "$profile" --no-start-app --no-collab \
+    "${MATRIX_TOOL_OPTIONS[@]}" \
     >"$OUT/audit-start.json"
   id=$(jq -er '.runId' "$OUT/audit-start.json"); RUN_IDS+=("$id")
   container=$(jq -er '.containerId' "$OUT/audit-start.json")
+  if declare -F matrix_probe_tools >/dev/null; then matrix_probe_tools "$container"; fi
   probe "$container" "$APPROVED" allow
   probe "$container" "$REJECTED" allow
   stop_run "$id" audit audit
@@ -380,7 +398,7 @@ activate_guest() {
     --tooling "$IMAGE_ID" --output "$policy/inventory"
   tooling /app/scripts/nosh-guard.mjs review bundle \
     --runtime-candidate "/policy-io/candidates/$workspace_key/$revision" \
-    --literal-endpoints --sbom-source /policy-io/inventory/source.spdx.json \
+    --sbom-source /policy-io/inventory/source.spdx.json \
     --sbom-image /policy-io/inventory/image.spdx.json --output /policy-io/review
   tooling /harness/guard-scenarios.mjs decisions /policy-io/review /policy-io/decisions.json "$APPROVED" "$FIXTURE_PORT"
   tooling /app/scripts/nosh-guard.mjs policy project --bundle /policy-io/review \
@@ -438,6 +456,7 @@ enforce_guest() {
   guard net enforce --workdir "$WORK" >"$OUT/$label-start.json"
   id=$(jq -er '.runId' "$OUT/$label-start.json"); RUN_IDS+=("$id")
   container=$(jq -er '.containerId' "$OUT/$label-start.json")
+  if declare -F matrix_probe_tools >/dev/null; then matrix_probe_tools "$container"; fi
   probe "$container" "$APPROVED" allow
   probe "$container" "$REJECTED" deny
   stop_run "$id" "$label" enforce
@@ -456,7 +475,7 @@ full_guest() {
   cp -a "$REPO/.release-audit" "$OUT/release-audit"
   mkdir "$STATE/build-context"
   local profile_base
-  profile_base=$(sed -n 's/^ARG NODE_IMAGE=//p' "$REPO/Dockerfile.nosh")
+  profile_base=$(sed -n 's/^ARG NODE_IMAGE=//p' "$REPO/docker/Dockerfile.nosh")
   [[ $profile_base =~ ^node:[a-zA-Z0-9._-]+@sha256:[a-f0-9]{64}$ ]] || fail 'missing pinned public profiling base'
   printf 'FROM %s\nRUN printf qemu-build-profile >/tmp/qemu-profile-marker\n' "$profile_base" >"$STATE/build-context/Dockerfile"
   (cd "$REPO"; bash "$LAUNCHER_DIR/nosh.sh" build profile --cache-mode cold --private-json \
@@ -489,7 +508,7 @@ cleanup_guest() {
   printf '%s\n' "$REV" | sudo -n tee "$sentinel" >/dev/null
   installer uninstall
   [[ $(sudo -n cat "$sentinel") == "$REV" ]] || fail 'uninstall removed preserved evidence'
-  [[ ! -e /usr/local/bin/nosh-guard ]] || fail 'uninstall left Guard launcher'
+  [[ ! -e $GUARD ]] || fail 'uninstall left Guard launcher'
   sudo -n test -f /etc/nosh-guard/adapters.json || fail 'uninstall removed preserved configuration'
   [[ ! -S /run/nosh-guardd.sock ]] || fail 'uninstall left the Guard management socket'
   if sudo -n systemctl is-active --quiet nosh-guardd.service; then fail 'uninstall left the daemon running'; fi
@@ -518,4 +537,12 @@ case "$ACTION" in
   smoke) smoke_guest ;;
   full) full_guest ;;
   cleanup) cleanup_guest ;;
+  matrix|matrix-case|matrix-gateway)
+    source "$HARNESS/profile-matrix/runtime.sh"
+    case "$ACTION" in
+      matrix) matrix_guest ;;
+      matrix-case) matrix_case ;;
+      matrix-gateway) matrix_gateway ;;
+    esac
+    ;;
 esac

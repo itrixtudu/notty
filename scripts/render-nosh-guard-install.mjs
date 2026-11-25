@@ -5,7 +5,7 @@ import path from 'node:path';
 
 const PROGRAM = 'render-nosh-guard-install';
 const PREFIX_MARKER = '@@NOSH_GUARD_PREFIX@@';
-const DEFAULT_PREFIX = '/usr/local';
+const DEFAULT_PREFIX = '/opt/notty';
 
 const textArtifacts = Object.freeze([
   {
@@ -494,16 +494,20 @@ function replaceJsonString(document, fields, expected, replacement, relative) {
   cursor[leaf] = replacement;
 }
 
-function findForbiddenJsonString(value, prefix = '') {
+function findForbiddenJsonString(value, prefix = '', targetPrefix = '') {
   if (typeof value === 'string') {
-    if (value.includes(PREFIX_MARKER) || value.includes(DEFAULT_PREFIX)) {
+    // A custom prefix may contain the default prefix (for example
+    // /opt/notty/staging). Only reject paths that were actually left behind.
+    const remaining = targetPrefix ? value.replaceAll(`${targetPrefix}/`, '/') : value;
+    if (value.includes(PREFIX_MARKER) || remaining === DEFAULT_PREFIX
+        || remaining.includes(`${DEFAULT_PREFIX}/`)) {
       return prefix || '<root>';
     }
     return null;
   }
   if (Array.isArray(value)) {
     for (let index = 0; index < value.length; index += 1) {
-      const found = findForbiddenJsonString(value[index], `${prefix}[${index}]`);
+      const found = findForbiddenJsonString(value[index], `${prefix}[${index}]`, targetPrefix);
       if (found) {
         return found;
       }
@@ -512,7 +516,7 @@ function findForbiddenJsonString(value, prefix = '') {
   }
   if (value && typeof value === 'object') {
     for (const [key, child] of Object.entries(value)) {
-      const found = findForbiddenJsonString(child, prefix ? `${prefix}.${key}` : key);
+      const found = findForbiddenJsonString(child, prefix ? `${prefix}.${key}` : key, targetPrefix);
       if (found) {
         return found;
       }
@@ -530,7 +534,7 @@ function renderJsonArtifact(source, artifact, prefix) {
   }
   assertTopLevelKeys(document, artifact.topLevelKeys, artifact.source);
   artifact.transform(document, prefix);
-  const forbidden = findForbiddenJsonString(document);
+  const forbidden = findForbiddenJsonString(document, '', prefix);
   if (forbidden && prefix !== DEFAULT_PREFIX) {
     fail(`JSON contains an unrendered installation path: ${artifact.source} ${forbidden}`);
   }

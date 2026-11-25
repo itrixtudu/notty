@@ -1,3 +1,4 @@
+import { withReviewContext, setupReviewContext, reviewEnvironment } from '../../modules/setup/reviewContext.js';
 import { readPolicyReviewRuntimeAttestation } from './policy-review-attestation.js';
 import { responseHeaders, requestOrigin, readBody, sendJson } from './policy-review-decision-set.js';
 import { readSession, readSessionGraph, readSavedReview, saveReviewFile } from '../../modules/policy-review/sessionStorage.js';
@@ -5,7 +6,7 @@ import { validateReviewDraft } from '../../modules/policy-review/savedReview.js'
 
 export const config = { api: { bodyParser: false } };
 
-export default async function policyReviewSession(request, response) {
+async function policyReviewSession(request, response) {
     responseHeaders(response);
     if (!['GET', 'POST'].includes(request.method)) {
         response.setHeader('Allow', 'GET, POST');
@@ -30,5 +31,13 @@ export default async function policyReviewSession(request, response) {
         return sendJson(response, 201, await saveReviewFile('draft.json', document, session));
     } catch (error) {
         return sendJson(response, 422, { error: error.message });
+    }
+}
+
+export default async function managedReview(request, response) {
+    try { return await withReviewContext(request, () => policyReviewSession(request, response)); }
+    catch (error) {
+        responseHeaders(response);
+        return sendJson(response, 403, { error: error.code ? 'Review session unavailable' : error.message });
     }
 }

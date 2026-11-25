@@ -937,6 +937,7 @@ export default function HomePage({ collabEnabled = false }) {
           {collabEnabled && (
             <Link href="/collab">Collab</Link>
           )}
+          <Link href="/audit">Audit</Link>
         </nav>
       </header>
 

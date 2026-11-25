@@ -24,6 +24,7 @@ resolve_script_dir() {
 
 SCRIPT_DIR="$(resolve_script_dir)"
 REPO_ROOT="$(cd -P "$SCRIPT_DIR/.." && pwd)"
+SESSION_ARGS=()
 RECEIPT_PATH="/etc/nosh-guard-install-layout.conf"
 PREFIX_REQUESTED=""
 INSTALLED_PREFIX=""
@@ -157,6 +158,11 @@ read_layout_receipt() {
 
 while (($#)); do
   case "$1" in
+    --yes|--enable-session-protection|--disable-session-protection|--preserve-session-protection)
+      SESSION_ARGS+=("$1"); shift ;;
+    --codex-sessions-root)
+      [[ -n ${2:-} ]] || invalid_usage '--codex-sessions-root requires a path'
+      SESSION_ARGS+=("$1" "$2"); shift 2 ;;
     --prefix)
       [[ -n "${2:-}" ]] || invalid_usage '--prefix requires a value'
       PREFIX_REQUESTED="$2"
@@ -287,7 +293,7 @@ else
 fi
 sudo -- "$installer" install \
   --prefix "$PREFIX" \
-  "${replace_config_args[@]}" \
+  "${replace_config_args[@]}" "${SESSION_ARGS[@]}" \
   --enable-now \
   --deep-verify
 

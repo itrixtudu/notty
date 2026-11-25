@@ -6,64 +6,92 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { spawnSync } = require('node:child_process');
 
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nosh-workload-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  return { home, uid: process.getuid(), gid: process.getgid() };
+  const workspace = path.join(home, 'workspace');
+  fs.mkdirSync(workspace, { mode: 0o700 });
+  return { home, workspace, uid: process.getuid(), gid: process.getgid() };
 }
 
 test('dev reuses existing homes and Claude companion state; run has no homes', async (t) => {
   const { resolveAgentHomes, validateAgentMounts, sameAgentMounts } = await import('../lib/guardd/workload.js');
   const user = fixture(t);
   for (const agent of ['codex', 'claude', 'gemini']) fs.mkdirSync(path.join(user.home, `.${agent}`), { mode: 0o700 });
+  fs.writeFileSync(path.join(user.home, '.codex/auth.json'), '{}\n', { mode: 0o600 });
   fs.chmodSync(path.join(user.home, '.gemini'), 0o775);
   fs.writeFileSync(path.join(user.home, '.claude.json'), '{}', { mode: 0o600 });
-  const homes = resolveAgentHomes({ user });
+  const homes = resolveAgentHomes({ workspace: user.workspace, user });
   assert.deepEqual(homes.agents, ['claude', 'codex', 'gemini']);
   assert.equal(homes.mounts.length, 4);
   assert.ok(homes.mounts.every((mount) => mount.mode === 'rw'));
   validateAgentMounts(homes.mounts, user, 'dev');
-  assert.ok(sameAgentMounts(homes.mounts, resolveAgentHomes({ user, agents: 'gemini,claude,codex' }).mounts));
+  assert.ok(sameAgentMounts(homes.mounts, resolveAgentHomes({ workspace: user.workspace, user, agents: 'gemini,claude,codex' }).mounts));
   fs.writeFileSync(path.join(user.home, '.claude-new.json'), '{}', { mode: 0o600 });
   fs.renameSync(path.join(user.home, '.claude-new.json'), path.join(user.home, '.claude.json'));
-  assert.ok(sameAgentMounts(homes.mounts, resolveAgentHomes({ user }).mounts));
-  assert.deepEqual(resolveAgentHomes({ user, workload: 'run' }), { agents: [], mounts: [] });
-  assert.deepEqual(resolveAgentHomes({ user, agents: 'none' }), { agents: [], mounts: [] });
+  assert.ok(sameAgentMounts(homes.mounts, resolveAgentHomes({ workspace: user.workspace, user }).mounts));
+  assert.deepEqual(resolveAgentHomes({ workspace: user.workspace, user, workload: 'run' }), { agents: [], mounts: [] });
+  assert.deepEqual(resolveAgentHomes({ workspace: user.workspace, user, agents: 'none' }), { agents: [], mounts: [] });
   assert.throws(() => validateAgentMounts(homes.mounts, user, 'run'), /require the dev/);
 });
 
-test('custom Codex home and refreshed credentials survive replay without reading secrets', async (t) => {
+test('Antigravity explicitly mounts only its existing nested state and rejects Gemini overlap', async t => {
+  const { resolveAgentHomes, validateAgentMounts } = await import('../lib/guardd/workload.js');
+  const user = fixture(t);
+  const state = path.join(user.home, '.gemini', 'antigravity-cli');
+  fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+  const homes = resolveAgentHomes({ workspace: user.workspace, user, agents: 'antigravity' });
+  assert.deepEqual(homes.agents, ['antigravity']);
+  assert.equal(homes.mounts.length, 1);
+  assert.equal(homes.mounts[0].source, state);
+  assert.equal(homes.mounts[0].target, '/home/nosh-guard/.gemini/antigravity-cli');
+  validateAgentMounts(homes.mounts, user, 'dev');
+  assert.throws(() => resolveAgentHomes({ workspace: user.workspace, user, agents: 'gemini,antigravity' }), /overlap/);
+  const broad = resolveAgentHomes({ workspace: user.workspace, user, agents: 'gemini' });
+  assert.throws(() => validateAgentMounts([...broad.mounts, ...homes.mounts], user, 'dev'), /overlap/);
+  assert.throws(() => resolveAgentHomes({ workspace: user.workspace, user, workload: 'run', agents: 'antigravity' }), /dev workload/);
+  fs.renameSync(path.join(user.home, '.gemini'), path.join(user.home, 'elsewhere'));
+  fs.symlinkSync(path.join(user.home, 'elsewhere'), path.join(user.home, '.gemini'));
+  assert.throws(() => resolveAgentHomes({ workspace: user.workspace, user, agents: 'antigravity' }), /canonical/);
+});
+
+test('custom Codex credential edits remain shared and never enter diagnostics', async (t) => {
   const { resolveAgentHomes, validateAgentMounts } = await import('../lib/guardd/workload.js');
   const user = fixture(t);
   const codexHome = path.join(user.home, 'custom-codex');
   fs.mkdirSync(codexHome, { mode: 0o700 });
   fs.writeFileSync(path.join(codexHome, 'auth.json'), 'secret-before');
-  const homes = resolveAgentHomes({ user, agents: 'codex', codexHome });
+  const homes = resolveAgentHomes({ workspace: user.workspace, user, agents: 'codex', codexHome });
   fs.writeFileSync(path.join(codexHome, 'refreshed'), 'secret-after');
   fs.renameSync(path.join(codexHome, 'refreshed'), path.join(codexHome, 'auth.json'));
   validateAgentMounts(homes.mounts, user, 'dev');
+  assert.equal(homes.mounts[0].originalProfile, codexHome);
   assert.equal(homes.mounts[0].source, codexHome);
   assert.equal(homes.mounts[0].target, '/home/nosh-guard/.codex');
   assert.doesNotMatch(JSON.stringify(homes), /secret-before|secret-after/);
+  validateAgentMounts(homes.mounts, user, 'dev');
   fs.renameSync(codexHome, `${codexHome}-old`);
   fs.mkdirSync(codexHome, { mode: 0o700 });
-  assert.throws(() => validateAgentMounts(homes.mounts, user, 'dev'), /identity changed/);
+  fs.writeFileSync(path.join(codexHome, 'auth.json'), '{}\n', { mode: 0o600 });
+  assert.throws(() => validateAgentMounts(homes.mounts, user, 'dev'), /identity changed|resources changed/);
 });
 
 test('missing, symlinked, duplicate and foreign-owned homes are rejected', async (t) => {
   const { resolveAgentHomes, validateAgentMounts } = await import('../lib/guardd/workload.js');
   const user = fixture(t);
-  assert.deepEqual(resolveAgentHomes({ user }).mounts, []);
-  assert.throws(() => resolveAgentHomes({ user, agents: 'codex' }), /missing codex home/);
+  assert.deepEqual(resolveAgentHomes({ workspace: user.workspace, user }).mounts, []);
+  assert.throws(() => resolveAgentHomes({ workspace: user.workspace, user, agents: 'codex' }), /missing codex home/);
   fs.mkdirSync(path.join(user.home, 'real'), { mode: 0o700 });
   fs.symlinkSync(path.join(user.home, 'real'), path.join(user.home, '.codex'));
-  assert.throws(() => resolveAgentHomes({ user }), /canonical/);
+  assert.throws(() => resolveAgentHomes({ workspace: user.workspace, user }), /canonical/);
   fs.unlinkSync(path.join(user.home, '.codex'));
   fs.mkdirSync(path.join(user.home, '.codex'), { mode: 0o700 });
-  const homes = resolveAgentHomes({ user });
+  fs.writeFileSync(path.join(user.home, '.codex/auth.json'), '{}\n', { mode: 0o600 });
+  const homes = resolveAgentHomes({ workspace: user.workspace, user });
   assert.throws(() => validateAgentMounts([...homes.mounts, ...homes.mounts], user, 'dev'), /duplicate/);
-  assert.throws(() => validateAgentMounts(homes.mounts, { uid: user.uid + 1 }, 'dev'), /owned/);
+  assert.throws(() => validateAgentMounts(homes.mounts, { uid: user.uid + 1 }, 'dev'), /owned|must belong to/);
   assert.throws(() => validateAgentMounts([{ ...homes.mounts[0], target: '/etc' }], user, 'dev'), /destination/);
 });
 
@@ -129,9 +157,12 @@ test('guarded dev runner exposes persistent homes and run omits them', { skip: p
   const { buildRunnerSpec } = await import('../lib/guardd/runner-spec.js');
   const user = fixture(t);
   fs.mkdirSync(path.join(user.home, '.codex'), { mode: 0o700 });
-  const homes = resolveAgentHomes({ user });
-  const base = { workdir: user.home, runId: 'test-workload', name: 'workload-test', image: 'nosh', mode: 'egress-learn' };
+  fs.writeFileSync(path.join(user.home, '.codex/auth.json'), '{}\n', { mode: 0o600 });
+  const homes = resolveAgentHomes({ workspace: user.workspace, user });
+  const base = { workdir: user.workspace, runId: 'test-workload', name: 'workload-test', image: 'nosh', mode: 'egress-learn' };
   const dev = buildRunnerSpec({ ...base, workload: 'dev', agentMounts: homes.mounts }).spec;
+  assert.ok(dev.HostConfig.Binds.includes(`${homes.mounts[0].source}:/home/nosh-guard/.codex:rw`));
+  assert.ok(!dev.HostConfig.Binds.some(bind => bind.includes("/.codex/auth.json:")));
   assert.ok(dev.HostConfig.Binds.includes(`${user.home}/.codex:/home/nosh-guard/.codex:rw`));
   assert.ok(dev.Env.includes('CODEX_HOME=/home/nosh-guard/.codex'));
   assert.ok(dev.Env.includes('HOME=/home/nosh-guard'));
@@ -146,7 +177,8 @@ test('enforcement replays recorded dev homes and rejects a run profile mismatch'
   const { executeNetCommand } = await import('../scripts/nosh-guard.mjs');
   const user = fixture(t);
   fs.mkdirSync(path.join(user.home, '.codex'), { mode: 0o700 });
-  const homes = resolveAgentHomes({ user });
+  fs.writeFileSync(path.join(user.home, '.codex/auth.json'), '{}\n', { mode: 0o600 });
+  const homes = resolveAgentHomes({ workspace: user.workspace, user });
   const reference = { directory: path.join(user.home, 'candidate'), revision: 'dev-one', launchConfig: {
     workload: 'dev', agentHomes: homes, image: 'nosh', imageDigest: `sha256:${'a'.repeat(64)}`,
     name: 'dev-test', agentId: 'dev-test', roles: [], startApp: false, collab: false,
@@ -161,11 +193,11 @@ test('enforcement replays recorded dev homes and rejects a run profile mismatch'
     mirrorWriter: () => user.home,
     client: { async startRun(input) { request = input; return { runId: 'dev-run' }; } },
   };
-  assert.equal(await executeNetCommand('enforce', { workdir: user.home }, dependencies), 0);
+  assert.equal(await executeNetCommand('enforce', { workdir: user.workspace }, dependencies), 0);
   assert.equal(request.workload, 'dev');
   assert.deepEqual(request.agentMounts, homes.mounts);
   assert.equal(request.profileDir, null);
   request = null;
-  await assert.rejects(executeNetCommand('enforce', { workdir: user.home, workload: 'run' }, dependencies), /another workload/);
+  await assert.rejects(executeNetCommand('enforce', { workdir: user.workspace, workload: 'run' }, dependencies), /another workload/);
   assert.equal(request, null);
 });

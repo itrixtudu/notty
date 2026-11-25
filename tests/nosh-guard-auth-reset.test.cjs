@@ -277,7 +277,7 @@ test('Nosh secure reset delegates without mutating legacy XDG state', (t) => {
 
 test('Guard host bundle carries top-level auth dependencies', () => {
   const builder = fs.readFileSync(
-    path.join(repository, 'scripts/build-nosh-guard-host-bundle-container.sh'),
+    path.join(repository, 'scripts/build/build-nosh-guard-host-bundle-container.sh'),
     'utf8',
   );
   const installer = fs.readFileSync(

@@ -11,7 +11,6 @@ Usage: nosh tools init|review|check|apply|status|rollback|doctor [options]
   --output-dir PATH     New private audit directory for init
   --no-prompt           Disable init prompts; requires --scope
   --request-details original|none  Original unique inputs (init default: original)
-  --build-ui            Allow review to build a missing/outdated UI image in Docker
   --no-browser          Print the review URL without opening a browser
   --review REPORT       Saved audit directory (review prompts when omitted)
   --workdir WORKSPACE    Workspace (default: cwd)
@@ -47,8 +46,10 @@ if [[ $command == review ]]; then
   while (($#)); do
     case $1 in
       --review) report=$2; shift 2 ;;
-      --build-ui|--no-browser) review_args+=("$1"); shift ;;
-      --workdir|--workload) shift 2 ;;
+      --no-browser) review_args+=("$1"); shift ;;
+      --workdir) review_args+=("--workdir" "${2:?--workdir requires a value}"); shift 2 ;;
+      --workdir=*) review_args+=("$1"); shift ;;
+      --workload) shift 2 ;;
       *) printf 'nosh tools review: unknown option %s\n' "$1" >&2; exit 2 ;;
     esac
   done

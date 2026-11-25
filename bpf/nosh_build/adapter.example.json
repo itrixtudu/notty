@@ -9,7 +9,7 @@
     "policy"
   ],
   "health": {
-    "command": "/usr/local/libexec/nosh-build/nosh-build-loader",
+    "command": "/opt/notty/libexec/nosh-build/nosh-build-loader",
     "args": [
       "health",
       "--depth",
@@ -17,7 +17,7 @@
     ]
   },
   "attach": {
-    "command": "/usr/local/libexec/nosh-build/nosh-build-loader",
+    "command": "/opt/notty/libexec/nosh-build/nosh-build-loader",
     "args": [
       "run",
       "--cgroup",

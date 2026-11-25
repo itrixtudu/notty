@@ -10,7 +10,7 @@ BPF_OBJECT := $(BUILD_DIR)/nosh_url.bpf.o
 SKELETON := $(BUILD_DIR)/nosh_url.skel.h
 LOADER_SOURCE := loader/nosh_url_loader.c loader/url_sanitizer.c
 LOADER_BINARY := $(BUILD_DIR)/nosh-url-loader
-PREFIX ?= /usr/local
+PREFIX ?= /opt/notty
 LOADER_INSTALL_DIR ?= $(PREFIX)/libexec/nosh-build
 
 UNAME_M := $(shell uname -m)

@@ -11,94 +11,105 @@ import subprocess
 import sys
 import time
 import signal
-import shutil
+import select
+import shlex
 
 ROOT = Path(__file__).resolve().parents[1]
-RESOURCES = json.loads((ROOT / 'config/codex-resources.json').read_text())['resources']
+sys.path.insert(0, str(ROOT / 'lib'))
+from nosh.codex_resources import canonical
+from nosh.codex_profile import policy, validate_binds
+from nosh.codex_monitor import monitor_warnings
+from nosh.codex_launch import GATE_LABEL, release_container, verify_container
+from nosh.diagnostics import LaunchDiagnostic, describe, emit, safe
+from nosh.maintenance import launch_reservation
+from nosh.codex_lock import ProfileLock
 
 
-def canonical(value, uid=None):
-    path = Path(os.path.abspath(value))
-    if path.resolve() != path or any(c in str(path) for c in ':,\n\r\0\t'):
-        raise ValueError(f'expected a canonical mount-safe path: {path}')
-    if path.exists():
-        info = path.stat()
-        if uid is not None and info.st_uid != uid:
-            raise ValueError(f'path must belong to the invoking user: {path}')
-        if info.st_mode & 0o002:
-            raise ValueError(f'world-writable resource refused: {path}')
-    return path
-
-
-def policy(home, codex, workspace, modes, prepare=False, uid=None, target_home=None):
-    uid = os.getuid() if uid is None else uid
-    roots = {key: canonical(value, uid) for key, value in
-             [('home', home), ('codex', codex), ('workspace', workspace)]}
-    if not roots['codex'].is_dir():
-        raise ValueError('initialize the Codex profile on the host first')
-    if any(roots['workspace'] == p or roots['workspace'] in p.parents
-           or p in roots['workspace'].parents for p in [roots['codex'], roots['home'] / '.agents']):
-        raise ValueError('workspace must not overlap Codex state or shared skills')
-    if roots['workspace'] == roots['home'] or roots['workspace'] in roots['home'].parents:
-        raise ValueError('sharing the home directory or its ancestors as a workspace is refused')
-    modes = {key: modes.get(key, 'ro') for key in ('skills', 'settings', 'plugins')}
-    if any(value not in ('ro', 'rw') for value in modes.values()):
-        raise ValueError('agent resource modes must be ro or rw')
-    target_home = Path(target_home or home)
-    targets = {'home': target_home, 'codex': target_home / '.codex', 'workspace': roots['workspace']}
-    mounts = []
-    for entry in RESOURCES:
-        source = canonical(roots[entry['root']] / entry['path'], uid)
-        if entry.get('optional') and not source.exists():
-            continue
-        if prepare and not source.exists():
-            source.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if entry['kind'] == 'directory':
-                source.mkdir(mode=0o700)
-            else:
-                fd = os.open(source, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, 'w') as stream:
-                    stream.write(entry.get('initial', ''))
-        if source.exists() and source.is_file() and source.stat().st_nlink != 1:
-            raise ValueError(f'hard-linked protected file refused: {source}')
-        if source.exists() and (source.is_dir() != (entry['kind'] == 'directory')
-                                or not (source.is_dir() or source.is_file())):
-            raise ValueError(f'invalid resource type: {source}')
-        mode = 'ro' if entry['category'] == 'credentials' else modes[entry['category']]
-        # Files that are writable stay on the parent bind, allowing atomic rename.
-        if mode == 'rw' and entry['kind'] == 'file':
-            continue
-        mounts.append(dict(source=str(source), target=str(targets[entry['root']] / entry['path']),
-                           mode=mode, category=entry['category'], kind=entry['kind']))
-    return dict(version=1, home=str(roots['home']), codex=str(roots['codex']),
-                workspace=str(roots['workspace']), modes=modes, resources=mounts)
-
-
-def validate_binds(result, binds):
-    """Reject alternate writable aliases and mounts that hide a protection."""
-    protected = [Path(result['codex']), Path(result['home']) / '.agents']
-    allowed = {(result['codex'], str(Path(result['home']) / '.codex')),
-               (result['workspace'], result['workspace'])}
-    resources = result['resources']
-    allowed.update((r['source'], r['target']) for r in resources)
-    for bind in binds:
-        fields = bind.split(':')
-        if len(fields) not in (2, 3):
-            raise ValueError('invalid bind mount')
-        source, target = fields[:2]
-        if (source, target) in allowed:
-            continue
-        src, dst = canonical(source), Path(target)
-        if any(src == p or src in p.parents or p in src.parents for p in protected):
-            raise ValueError(f'additional mount exposes Codex state: {source}')
-        for entry in resources:
-            p, q = Path(entry['source']), Path(entry['target'])
-            if src == p or src in p.parents or p in src.parents or dst == q or dst in q.parents or q in dst.parents:
-                raise ValueError(f'additional mount overlaps a protected resource: {source}')
-
-
-def wait_container(container):
+def read_launch_result(worker):
+    """Read events without TextIO buffering hiding a ready result from select."""
+    started = time.monotonic()
+    stage = 'starting profile worker'
+    pending = b''
     while True:
+        if b'\n' not in pending:
+            if not select.select([worker.stdout], [], [], 10)[0]:
+                print(f'nosh: waiting at {safe(stage)} ({int(time.monotonic() - started)}s); '
+                      'inspect containers with docker ps -a', file=sys.stderr, flush=True)
+                continue
+            chunk = os.read(worker.stdout.fileno(), 65536)
+            if not chunk:
+                raise LaunchDiagnostic('Codex lease worker exited before launch completed',
+                    found=[f'Last reported stage: {stage}'],
+                    why='No final launch result was received; container state is unknown.',
+                    next_steps=['docker ps -a'],
+                    expected='Identify whether a container was created before retrying.')
+            pending += chunk
+            if len(pending) > 1024 * 1024:
+                raise ValueError('Codex launch worker response exceeds 1 MiB')
+        if b'\n' not in pending:
+            continue
+        line, pending = pending.split(b'\n', 1)
+        result = json.loads(line)
+        if result.get('event') == 'stage':
+            stage = result['stage']
+            print(f'nosh: {safe(stage)}...', file=sys.stderr, flush=True)
+            continue
+        return result
+
+
+def launch_stage(name):
+    try:
+        print(json.dumps({'event': 'stage', 'stage': name}), flush=True)
+    except BrokenPipeError:
+        pass
+
+
+def _inspect_container(container):
+    result = subprocess.run(['docker', 'inspect', container], capture_output=True, text=True, timeout=15)
+    if result.returncode:
+        if 'No such' in result.stderr:
+            return None
+        raise ValueError('cannot verify protected Codex container state')
+    values = json.loads(result.stdout)
+    if (not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict)
+            or values[0].get('Id') != container):
+        raise ValueError('unexpected protected Codex container identity')
+    return values[0]
+
+
+def _stop_protected_container(container):
+    try:
+        subprocess.run(['docker', 'stop', '--time', '2', container], capture_output=True,
+                       text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _gate_docker(*arguments):
+    result = subprocess.run(['docker', *arguments], capture_output=True, text=True, timeout=15)
+    if result.returncode:
+        raise ValueError('cannot release the verified Codex workload')
+    return result.stdout.strip()
+
+
+def wait_container(container, protection=None):
+    failed = False
+    while True:
+        if protection:
+            try:
+                inspected = _inspect_container(container)
+                if not inspected or not (inspected.get('State') or {}).get('Running'):
+                    return
+                if not failed:
+                    verify_container(inspected, protection['workspace'],
+                                     expected_profile=protection['codex'], home=protection['home'])
+                else:
+                    _stop_protected_container(container)
+            except (ValueError, OSError, subprocess.SubprocessError):
+                failed = True
+                _stop_protected_container(container)
+            time.sleep(1)
+            continue
         result = subprocess.run(['docker', 'inspect', '--format', '{{.State.Running}}', container],
                                 capture_output=True, text=True)
         if result.returncode == 0 and result.stdout.strip() == 'false':
@@ -115,26 +126,67 @@ def wait_container(container):
 def launch(args):
     """Detached worker owns both launch reservation and container lifetime."""
     if not args.worker:
+        reviewed = policy(args.home, args.codex_home, args.workspace, vars(args), target_home=args.target_home)
+        if args.generation and reviewed['generation'] != args.generation:
+            raise ValueError('Codex mount identity changed; regenerate the plan and recreate the container')
         command = [sys.executable, __file__, 'launch', '--worker', '--codex-home', args.codex_home,
-                   '--uid', str(args.uid), '--', *args.argv]
+                   '--home', args.home, '--uid', str(args.uid)]
+        for option, value in (('workspace', args.workspace), ('target-home', args.target_home),
+                              ('generation', args.generation), ('skills', args.skills),
+                              ('settings', args.settings), ('plugins', args.plugins)):
+            if value is not None:
+                command.extend(('--' + option, value))
+        command.extend(('--', *args.argv))
         worker = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        line = worker.stdout.readline()
-        worker.stdout.close()
-        if not line:
-            raise ValueError('Codex lease worker exited before launch')
-        result = json.loads(line)
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        try:
+            result = read_launch_result(worker)
+        finally:
+            worker.stdout.close()
         if result['error']:
-            print(result['error'], file=sys.stderr)
+            emit(LaunchDiagnostic.from_dict(result['diagnostic']) if result.get('diagnostic')
+                 else ValueError(result['error']), operation='protected Codex launch', next_steps=['docker ps -a'])
+        elif result.get('container'):
+            print(result['container'])
         return result['status']
     lock = None
+    container = None
+    reservation = None
     try:
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        if args.workspace:
+            pending_reservation = launch_reservation(args.workspace)
+            pending_reservation.__enter__()
+            reservation = pending_reservation
+        launch_stage('checking profile ownership')
         lock = ProfileLock(args.codex_home, 'docker', args.uid)
-        result = subprocess.run(args.argv, capture_output=True, text=True)
+        if not args.workspace:
+            raise ValueError('--workspace is required for a protected Codex launch')
+        launch_stage('checking shared host Codex profile')
+        manifest = policy(args.home, args.codex_home, args.workspace, vars(args),
+                          uid=args.uid, target_home=args.target_home)
+        if args.generation and manifest['generation'] != args.generation:
+            raise ValueError('Codex inputs changed after launch planning; plan the workload again')
+        for warning in monitor_warnings(manifest['codex']):
+            launch_stage(warning)
+        launch_stage('creating and starting container')
+        # Only the foreground parent records the final failure in setup Messages.
+        child_env = {key: value for key, value in os.environ.items() if key != 'NOSH_DIAGNOSTIC_FILE'}
+        child_env['NOSH_LAUNCH_DIAGNOSTIC_JSON'] = '1'
+        result = subprocess.run(args.argv, capture_output=True, text=True, env=child_env)
         if result.returncode:
-            raise ValueError(result.stderr.strip() or 'container launch failed')
+            try:
+                child_diagnostic = LaunchDiagnostic.from_dict(json.loads(result.stderr))
+            except (TypeError, ValueError):
+                child_diagnostic = None
+            if child_diagnostic is not None:
+                raise child_diagnostic
+            raise LaunchDiagnostic('container launch failed',
+                found=[f'Launch subprocess exit status: {result.returncode}', *result.stderr.strip().splitlines()[:20]],
+                why='The launch subprocess did not return a container identity; the cause is in its reported check.',
+                next_steps=['docker ps -a'], expected='Inspect any created container before retrying; cleanup is not confirmed.')
         container = result.stdout.strip()
+        launch_stage('resolving container identity')
         # docker start returns a name; resolve an immutable ID before monitoring.
         while len(container) != 64 or any(c not in '0123456789abcdef' for c in container):
             inspected = subprocess.run(['docker', 'inspect', '--format', '{{.Id}}', container],
@@ -148,106 +200,53 @@ def launch(args):
             else:
                 # The command succeeded; retain its reservation through outages.
                 time.sleep(5)
+        launch_stage('verifying live container mounts')
+        inspected = _inspect_container(container)
+        if inspected is None:
+            raise ValueError('launched Codex container no longer exists')
+        verify_container(inspected, args.workspace, expected_profile=args.codex_home, home=args.home)
+        if ((inspected.get('Config') or {}).get('Labels') or {}).get(GATE_LABEL) == '1':
+            launch_stage('releasing verified workload')
+            release_container(container, _gate_docker)
         try:
-            print(json.dumps({'status': 0, 'error': ''}), flush=True)
+            print(json.dumps({'status': 0, 'error': '', 'container': container}), flush=True)
         except BrokenPipeError:
             pass
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
-        wait_container(container)
+        if reservation:
+            reservation.__exit__(None, None, None)
+            reservation = None
+        wait_container(container, manifest)
         return 0
     except (ValueError, OSError, subprocess.SubprocessError) as error:
-        print(json.dumps({'status': 2, 'error': str(error)}), flush=True)
+        diagnostic = describe(error, operation='protected Codex launch', next_steps=['docker ps -a'])
+        if container:
+            diagnostic.found.append(f'Created container: {container}; shutdown will be attempted; completion is not yet verified.')
+        try:
+            print(json.dumps({'status': 2, 'error': str(diagnostic), 'diagnostic': diagnostic.to_dict()}), flush=True)
+        except BrokenPipeError:
+            # The invoking CLI may have exited while Docker was starting.
+            # Failed admission still has to stop the workload before unlocking.
+            pass
+        if container and len(container) == 64 and all(c in '0123456789abcdef' for c in container):
+            _stop_protected_container(container)
+            wait_container(container, {'home': args.home, 'codex': args.codex_home,
+                                       'workspace': args.workspace})
         return 2
     finally:
+        if reservation:
+            reservation.__exit__(None, None, None)
         if lock:
             lock.close()
 
 
-class ProfileLock:
-    def __init__(self, profile, owner, uid=None):
-        uid = os.getuid() if uid is None else uid
-        profile = canonical(profile, uid)
-        if not profile.is_dir():
-            raise ValueError('Codex profile is not a directory')
-        # Use the same location from ordinary Nosh, Guard and QEMU, independent
-        # of XDG overrides. Never unlink a lock inode while a peer may hold it.
-        root = Path(f'/tmp/nosh-codex-locks-{uid}')
-        try:
-            root.mkdir(mode=0o700)
-            if os.getuid() == 0 and uid != 0:
-                os.chown(root, uid, -1)
-        except FileExistsError:
-            pass
-        info = root.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError('unsafe Codex lock directory')
-        key = hashlib.sha256(str(profile).encode()).hexdigest()
-        directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            opened = os.fstat(directory_fd)
-            if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
-                raise ValueError('Codex lock directory changed')
-            try:
-                self.fd = os.open(key, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                  0o600, dir_fd=directory_fd)
-                if os.getuid() == 0:
-                    os.fchown(self.fd, uid, -1)
-            except FileExistsError:
-                self.fd = os.open(key, os.O_RDWR | os.O_NOFOLLOW, dir_fd=directory_fd)
-        finally:
-            os.close(directory_fd)
-        info = os.fstat(self.fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid
-                or stat.S_IMODE(info.st_mode) != 0o600):
-            os.close(self.fd)
-            raise ValueError('unsafe Codex lock file')
-        try:
-            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(self.fd)
-            raise ValueError(f'Codex profile already in use: {profile}') from None
-        os.ftruncate(self.fd, 0)
-        os.write(self.fd, json.dumps({'pid': os.getpid(), 'owner': owner}).encode())
-        try:
-            reject_active_writers(profile, uid)
-        except BaseException:
-            os.close(self.fd)
-            raise
-
-    def close(self):
-        os.close(self.fd)
-
-
-def reject_active_writers(profile, uid):
-    """Best effort for native CLIs; managed launches also share the flock."""
-    for entry in Path('/proc').iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            if entry.stat().st_uid != uid or Path(os.readlink(entry / 'exe')).name != 'codex':
-                continue
-            values = dict(item.split(b'=', 1) for item in (entry / 'environ').read_bytes().split(b'\0') if b'=' in item)
-            home = values.get(b'CODEX_HOME') or values.get(b'HOME', b'') + b'/.codex'
-            if Path(os.fsdecode(home)).resolve() == profile:
-                raise ValueError('stop the native Codex CLI using this profile before launching Nosh')
-        except (OSError, PermissionError):
-            continue
-    if shutil.which('docker'):
-        running = subprocess.run(['docker', 'ps', '-q', '--no-trunc'], capture_output=True, text=True, timeout=15)
-        if running.returncode:
-            # QEMU does not need a host Docker daemon. Managed peers are still
-            # excluded by flock even while the daemon is unavailable.
-            return
-        for container in running.stdout.split():
-            result = subprocess.run(['docker', 'inspect', container], capture_output=True, text=True, timeout=15)
-            if result.returncode == 0:
-                for mount in json.loads(result.stdout)[0].get('Mounts', []):
-                    if mount.get('RW') and Path(mount.get('Source', '/')).resolve() == profile:
-                        raise ValueError('a running Docker container already mounts this Codex profile')
-
 
 def lease(args):
     lock = ProfileLock(args.codex_home, args.container, args.uid)
+    if args.workspace:
+        manifest = policy(args.home, args.codex_home, args.workspace, vars(args), uid=args.uid, target_home=args.target_home)
+        for warning in monitor_warnings(manifest['codex']):
+            print(warning, file=sys.stderr, flush=True)
     print('locked', flush=True)
     # Parent sends the immutable container ID after successful creation. EOF
     # before that releases the reservation without touching any container.
@@ -270,17 +269,17 @@ def main():
     if '--' in argv:
         split = argv.index('--')
         argv, command_argv = argv[:split], argv[split + 1:]
-    parser.add_argument('command', choices=('policy', 'lease', 'launch'))
+    parser.add_argument('command', choices=('policy', 'plan', 'status', 'lease', 'launch'))
     parser.add_argument('--worker', action='store_true')
     parser.add_argument('--bind', action='append', default=[])
     parser.add_argument('--home', default=str(Path.home()))
     parser.add_argument('--codex-home', required=True)
     parser.add_argument('--workspace')
     parser.add_argument('--target-home')
+    parser.add_argument('--generation')
     parser.add_argument('--skills', default='ro', choices=('ro', 'rw'))
-    parser.add_argument('--settings', default='ro', choices=('ro', 'rw'))
-    parser.add_argument('--plugins', default='ro', choices=('ro', 'rw'))
-    parser.add_argument('--prepare', action='store_true')
+    parser.add_argument('--settings', default='rw', choices=('rw',))
+    parser.add_argument('--plugins', default='rw', choices=('rw',))
     parser.add_argument('--tsv', action='store_true')
     parser.add_argument('--container', default='nosh')
     parser.add_argument('--uid', type=int, default=os.getuid())
@@ -293,25 +292,26 @@ def main():
             return launch(args)
         if not args.workspace:
             raise ValueError('--workspace is required')
-        result = policy(args.home, args.codex_home, args.workspace, vars(args), False,
-                        args.uid, args.target_home)
+        result = policy(args.home, args.codex_home, args.workspace, vars(args),
+                        uid=args.uid, target_home=args.target_home)
         validate_binds(result, args.bind)
-        if args.prepare:
-            reservation = ProfileLock(args.codex_home, 'prepare', args.uid)
-            try:
-                result = policy(args.home, args.codex_home, args.workspace, vars(args), True,
-                                args.uid, args.target_home)
-            finally:
-                reservation.close()
         if args.tsv:
             for entry in result['resources']:
                 print('\t'.join(entry[key] for key in ('source', 'target', 'mode')))
         else:
             print(json.dumps(result))
         return 0
-    except (ValueError, OSError) as error:
-        print(f'codex-state: {error}', file=sys.stderr)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        emit(error, operation='Codex ' + args.command,
+             next_steps=[shlex.join([sys.executable, __file__, 'status', '--home', args.home,
+                         '--codex-home', args.codex_home, '--workspace', args.workspace or os.getcwd()])])
         return 2
+    except KeyboardInterrupt:
+        emit(LaunchDiagnostic('Codex launch interrupted',
+             found=['The foreground caller was interrupted; its detached worker may still be running.'],
+             why='Interrupting the caller does not prove the container or its monitor stopped.',
+             next_steps=['docker ps -a'], expected='Inspect the resulting container state before retrying.'))
+        return 130
 
 
 if __name__ == '__main__':

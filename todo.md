@@ -1,5 +1,34 @@
 # Notty TODO
 
+## Deferred: Agy authenticated MCP integration
+
+- [ ] Obtain the Agy CLI or its authoritative configuration instructions from
+      the user. The current environment has neither; do not install or fetch
+      this dependency automatically.
+- [ ] Verify Agy's stdio MCP configuration and connect it through the scoped
+      credential-file/Unix-socket bridge for Collab and terminal Copilot.
+      Keep credentials out of argv, URLs, logs, and reusable service environments.
+- [ ] Add fixture coverage for authenticated initialization, immutable identity,
+      channel/terminal scope, expiry, revocation, reconnect, and failed-launch
+      cleanup before enabling the adapter. Agy launches remain disabled until
+      this contract is verified. Any later live-model check requires suitable
+      hardware; the existing security fixture suite does not invoke models.
+
+## Optional: automated Burp Suite HTTP/HTTPS capture
+
+- [ ] Automate Burp Suite as an opt-in HTTP/HTTPS MITM capture provider for
+      build, dev and run activity, to improve visibility into encrypted requests
+      and responses alongside existing network evidence.
+- [ ] Generate a fresh temporary CA and private key per capture session inside
+      an isolated proxy container. Trust only the public CA in the participating
+      workload containers for that session; keep private keys in the proxy.
+      Never install certificates in the host trust store or change host proxy
+      settings. Remove temporary certificates, trust and containers on success,
+      failure and cancellation.
+- [ ] Record interception failures, certificate pinning, proxy bypass and other
+      coverage gaps explicitly. Keep capture optional and evidence-only; fuller
+      HTTP/HTTPS visibility is not proof of complete coverage or a safe image.
+
 ## Priority: Docker address allocation
 
 - [x] Require an explicitly reserved pool for review bridges; allocate checked
@@ -34,6 +63,17 @@
       new `/export` as its destination. At minimum, enforce append-only storage
       for `sessions/<year>/<month>/<day>/*.jsonl` and protect the containing
       directories against deletion, renaming, or replacement.
+- [ ] Investigate whether a filesystem or bind-mount option can enforce append-only
+      Codex session access, including newly created files; document privilege
+      requirements and limitations compared with launch-time `chattr +a`.
+- [ ] Diagnose Codex session BPF event-hook compatibility on kernel
+      `7.0.0-42-generic`: report which hook/BTF lookup or expected function
+      signature fails instead of the generic "unsupported or unavailable kernel
+      BTF hooks" message. Identify the actual failure before changing hook
+      signatures, then verify event-triggered marking of newly created sessions.
+      Host QA confirmed the 60-second periodic fallback remains healthy with
+      1,693 protected files and zero scan/attribute errors; new-session QA is
+      still pending. Preserve this fallback while repairing BPF event handling.
 - [ ] Record attributable calls and outcomes, including failures and denials,
       with timestamps and session/agent identity; redact credentials and tokens.
 - [ ] Define the tamper-protection boundary, including container and host

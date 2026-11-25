@@ -187,7 +187,7 @@ successful `sched_process_exec` collector, records no argv, and does not alter
 the user-selectable build-profile depth contract.
 
 The default install path is
-`/usr/local/libexec/nosh-build/nosh-build-loader`. The source adapter set is
+`/opt/notty/libexec/nosh-build/nosh-build-loader`. The source adapter set is
 [`../../config/nosh-build/adapters.json`](../../config/nosh-build/adapters.json);
 `make install` places that reviewed file and `versions.json` at the build
 service's configured root-owned paths, with mode `0640`. Both `nosh-build` and

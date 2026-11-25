@@ -20,6 +20,11 @@ builds. This is an integration test environment, not an offline build.
 
 ## Run a suite
 
+For seeded image composition, network/tool restrictions, and signed iptables
+gateway tests, use the [profile matrix runner](nosh-profile-matrix.md). It
+replays its Docker manifest through `--suite matrix --matrix-manifest PATH`
+without requiring an upgrade baseline.
+
 Run `./scripts/qemu-test.sh` without arguments for a quick start and host
 prerequisite check. This performs the same checks as `doctor`; starting a VM
 requires the explicit `run` command. Use `--help` for all options and examples.
@@ -48,6 +53,11 @@ the viewer. Boot logs live in the temporary runtime directory during the run
 and are copied into the report directory when it finishes.
 Failed or timed-out commands that write to a stage log include its path in
 the error message and report.
+Stages print their start, completion status, and elapsed time. Matrix runs also
+forward individual check progress without streaming raw build output. When
+invoked through `test-profile-matrix.sh`, the parent runner summarizes exported
+check failures with short excerpts and host-local log paths; see
+[matrix results](nosh-profile-matrix.md#results-and-cleanup).
 
 `--ref` and `--baseline-ref` select committed Git revisions. Local edits and
 untracked files are not part of either guest checkout: commit the changes you
@@ -61,16 +71,25 @@ exercised by the harness.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--suite` | `smoke` | `smoke` or `full` |
+| `--suite` | `smoke` | `smoke`, `full`, or `matrix` |
+| `--matrix-manifest` | none | Seeded case manifest; required by `run --suite matrix`, rejected with other suites |
 | `--ref` | `HEAD` | Candidate Git revision |
 | `--baseline-ref` | none | Prior Git revision; required by `full` |
 | `--accel` | `kvm` | `kvm` or explicit `tcg`; no automatic fallback |
 | `--cpus` | `4` | Guest virtual CPUs |
-| `--memory-mib` | `8192` | Guest RAM in MiB |
+| `--memory-mib` | `4096` | Guest RAM in MiB |
 | `--disk-gib` | `64` | Sparse guest disk capacity in GiB |
+| `--runtime-dir` | System temporary directory | Existing directory for disposable VM disks and keys |
 | `--boot-timeout` | `600` for KVM, `1800` for TCG | Boot/provisioning deadline in seconds |
 | `--timeout` | `7200` | Per-stage command deadline in seconds |
 | `--output-dir` | `.release-audit/qemu` | Reports and run artifacts |
+
+Before creating a VM, the harness checks host free space: the full virtual
+disk capacity plus 4 GiB on the runtime filesystem, and 2 GiB on the output
+filesystem. The full suite budgets a second disk for its rollback checkpoint.
+Budgets are combined for paths on the same filesystem (70 GiB for the default
+smoke/matrix run, 134 GiB for full). These checks do not reserve space against
+other processes. Diagnostic export errors still trigger runtime cleanup.
 
 TCG can be substantially slower than KVM. Increase the explicit timeouts when
 needed; an expired deadline is a failed or blocked run, never a passing skip.
@@ -148,7 +167,11 @@ to export available guest results to `guest-failure/` before disposal.
 interruption). A missing prerequisite is not evidence of passing the
 remaining checks. Reports and diagnostic logs remain after the private
 runtime directory, overlays, checkpoints, and keys are removed. The verified
-base image is retained read-only at `<output-dir>/cache/<sha256>.qcow2`.
+base image is retained read-only in the shared
+`${XDG_CACHE_HOME:-$HOME/.cache}/nosh/qemu/<sha256>.qcow2` cache, also used by
+persistent sessions. Different output directories reuse the same cached image.
+An explicit workspace refresh preserves VM disks, results, and shared caches;
+see [refresh and recovery](nosh-refresh.md).
 
 A live KVM smoke run passed on 2026-09-30 for candidate commit
 `80686a3ad7b2ac69b763a42875e1b524166a378b`, using the workspace harness recorded
@@ -217,6 +240,10 @@ default or access an existing named session, including the former `codex` defaul
 With no command, the launcher defaults to `start`, like `nosh`. `start` attaches
 to an already-running session; otherwise it provisions the pinned guest and
 builds its Nosh Docker image once. It opens `/bin/bash` in the container.
+For the host audit broker, collector, and query commands, an installed Nosh
+package uses the Node runtime from the current manifest-bound Guard release; it
+does not require `node` on the host `PATH`. A source checkout without a verified
+Guard installation uses `node` from `PATH` as a development fallback.
 Run `codex resume` there. Exiting that shell
 leaves the VM running; `stop` stops the container and shuts down the VM. Use
 `start --detach` to start without entering the shell. Startup prints a live log
@@ -226,47 +253,28 @@ The default storage is `${XDG_STATE_HOME:-$HOME/.local/state}/nosh/qemu/NAME`.
 
 The workspace defaults to the current directory; use `--workdir PATH` to override
 it. The host workspace retains its absolute path in both the guest and container.
-The existing `${CODEX_HOME:-$HOME/.codex}` is exported into the guest and bound
-read-write into Docker at `/home/noshqemu/.codex`. This includes history,
-sessions, archives, databases, logs and caches without maintaining a list of
-Codex's internal database names. `--codex-home PATH` selects another existing
-profile. User `.agents/skills` is shared separately. The entire host home is
-never exported. The guest user and Docker user have the host caller's UID/GID.
-Only Codex is supported by this session launcher; Claude/Gemini are deferred.
-
-Known credential files are read-only inside Docker. Skills, settings and plugins
-are independently read-only by default:
+The selected `${CODEX_HOME:-$HOME/.codex}` is exported read/write and mounted as
+the inner container's Codex home. The inner container uses its image's own home
+and `.bashrc`. No Codex state copy or configuration snapshot is created on the
+host or VM disk.
 
 ```sh
 nosh --qemu start --name editable-skills \
-  --agent-skills rw --agent-settings ro --agent-plugins ro
+  --agent-skills rw
 ```
 
-The shared resource list is `config/codex-resources.json`. It includes Codex
-configuration, instruction files, rules, prompts, skills and plugins, user
-`.agents/skills`, and workspace `.agents/skills`, `.codex/skills`, configuration
-and instruction files. Missing standard resources are initialized on the host;
-optional `AGENTS.override.md` files are protected when present and are never
-created automatically. Writable configuration files stay on their parent bind
-so atomic replacement works. Read-only credential/configuration file mounts
-retain their inode until container restart: refresh credentials on the host,
-then stop and start the VM to pick up replacement files. Login/token refresh
-inside a protected container may fail by design.
+The version 3 manifest binds mount identities, not file contents. Login, token
+refresh, and settings changes write directly to the host profile. External
+`.agents/skills` directories retain their explicit skills access preference.
+Replacing a mounted directory requires recreating the VM; editing files does not.
+The host BPF monitor marks session files append-only asynchronously. An unavailable
+or degraded monitor produces a warning without blocking startup.
 
-These controls protect the listed paths from writes through the agent container.
-They do not make a writable workspace immutable, prevent new project instruction
-files from being created, or restrict a trusted VM administrator. Custom
-instruction/resource paths require corresponding protections before use. Stop
-native Codex processes first: Nosh launches with explicit agent-resource controls
-and managed Guard/QEMU launches share an exclusive
-profile lock, but native CLIs do not participate. The launcher rejects detectable
-native processes and existing Docker users of the same profile. The lock remains
-held while a detached managed container or VM is running. Different profiles can
-run concurrently. Symlinked state/resource paths, hard-linked protected files,
-and overlapping workspace/state mounts are rejected.
-
-Ordinary `nosh` shells share host agent profiles without taking an exclusive
-profile lock, so a running native Codex CLI does not block shell startup.
+Every Nosh Codex workload holds a shared profile lease. Host Codex and other
+Nosh workloads may use the same profile concurrently. Symlinked
+resource paths, hard-linked inputs and workspace/state overlap are rejected.
+Append-only source-log enforcement is unavailable in Stage 1 and is not implied
+by read-only inputs or the separate audit ledger.
 
 The VM disk retains Docker installations/images and can be restarted. `reset`
 requires a stopped session and deletes only its managed VM files; it never
@@ -285,18 +293,84 @@ UID/GID mapping and QEMU shared memory. See the
 for host packaging and rootless configuration. The launcher does not fall back
 to privileged daemons or disable the namespace sandbox.
 
-Ordinary Nosh keeps its existing access defaults. Explicit `--agent-skills`,
-`--agent-settings` or `--agent-plugins` enables this policy with omitted modes
-set to `ro`; the same options pass through to Guard and become part of learned
-launch identity. Relearn a Guard profile after changing resource modes or
-replacing protected resource directories. Guard host bundles include the shared
-policy helper and require Python 3 for controlled Codex launches/profile locks.
+The same unconditional input protection applies to ordinary Docker, setup and
+Guard launches. Resource flags only configure permitted optional assets; they
+cannot enable writable credentials or profile configuration.
+
+### Host-witnessed audit ledger
+
+Every persistent-VM start creates a new audit run. A host-side broker keeps its
+ledger, signing key, and private Codex transcript cursor below
+`${XDG_STATE_HOME:-$HOME/.local/state}/nosh/qemu/.audit`, outside every virtiofs
+export and outside the VM reset directory. The authenticated SSH connection
+forwards one mode-0600 Unix socket into the guest. The launcher mounts only that
+socket into the managed Docker container at `/run/nosh-audit.sock` and fixes the
+run ID and canonical workspace key in its environment. The guest receives no
+ledger path, signing key, management socket, or capability for another run.
+
+Startup waits for the broker and for the transcript collector's durable readiness
+record before booting the workload. A broker, collector, or SSH tunnel exit fails
+the session closed. A guest watchdog also stops the nested container and powers off
+the VM when the forwarded capability becomes unreachable, including after an
+abrupt host-supervisor exit. Normal stop and failure paths stop the live collector,
+perform one final transcript scan while the broker is available, and then append
+the terminal session event. A failed final scan records `source.discontinuity`
+where possible and leaves the session failed. VM reset removes managed guest files
+but retains the host audit ledger.
+
+Query the current run live or after VM shutdown with the regular audit interface:
+
+```sh
+nosh --qemu audit status --workdir "$PWD"
+nosh --qemu audit view --workdir "$PWD" --limit 100
+nosh --qemu audit follow --workdir "$PWD"
+nosh --qemu audit verify --workdir "$PWD" --full
+nosh --qemu audit export --workdir "$PWD" --full \
+  --output /private/new-qemu-audit-export
+```
+
+The private registry binds discovery to the current canonical path, workspace
+hash, and device/inode identity. A live query also checks the broker's returned
+run and workspace. Offline queries verify the retained binding, hash chain, and
+signed checkpoints before returning data. `nosh audit` selects this path
+automatically when `.nosh/project.json` contains only the QEMU environment. For a
+project configured for both environments, the unqualified command selects Guard;
+use `nosh --qemu audit` for the VM ledger. With no live broker, `follow` drains all
+retained pages and exits after it catches up.
+
+The host ledger is append-only and tamper-evident; the mounted Codex session JSONL
+files remain writable source data. A guest holding the run capability can query
+and submit events for that run, but those records are signed as
+`runner-untrusted`; it cannot claim host-reserved source or event namespaces or
+the server-derived producer trust class. It also cannot access the ledger
+filesystem or signing key, rewrite accepted records, or select another project's
+run. The signing chain detects retained-ledger changes. The host account
+that owns the state, and host root, remain inside the trust boundary and can delete
+evidence or roll a retained ledger back to an older signed prefix. Independently
+retain the expected signing key ID and final head hash with each verified export
+when detection of deletion or rollback across host compromise matters.
+
+Persistent QEMU does not yet have a Guard DNS/L4/HTTP evidence importer. Each run
+therefore records `network.capture.incomplete` with no observed layers, the
+missing DNS, L4, HTTP request/response and body-hash layers, and reason
+`qemu-network-sensor-not-configured`. Do not interpret the QEMU ledger as complete
+network-request evidence until a host-observed sensor is configured.
 
 ### Persistence validation
 
 Deterministic policy, identity, lifecycle and layout tests run with the normal
 container test suite. The real opt-in VM test uses a synthetic profile and
 workspace, never personal Codex history:
+
+Before running it on the host, verify that the pinned guest image is already in
+the configured cache and that the guest has the required tools and local Docker
+images. The existing QEMU provisioning path can download a missing cloud image
+and its cloud-init bootstrap can run `apt-get update` and install guest packages.
+Inspect and approve any provisioning commands separately on the host; a passing
+host `doctor` check does not establish that guest provisioning is complete. Do
+not invoke the live test to acquire missing dependencies automatically. No image
+download, package installation, or live VM launch was performed during this
+implementation session.
 
 ```sh
 python3 -B scripts/qemu/codex-persistence.py --accel kvm
@@ -305,7 +379,7 @@ python3 -B scripts/qemu/codex-persistence.py --accel tcg
 
 It checks host → guest → Docker writes, session/archive files, symlinks, atomic
 renames, fsync, file locking, SQLite WAL/mmap, read-only credentials/resources,
-writable opt-ins, exclusive host leases, VM restart and reset persistence.
+writable opt-ins, shared host leases, VM restart and reset persistence.
 Failed fixtures/logs are retained for inspection. These live KVM/TCG checks must
 run on a provisioned host; they were not executed in the implementation
 container, which lacks QEMU, virtiofsd, SSH and Docker.
