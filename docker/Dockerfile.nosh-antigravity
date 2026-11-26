@@ -1,0 +1,8 @@
+ARG NOSH_IMAGE=nosh:latest
+FROM ${NOSH_IMAGE}
+ARG USERNAME=notty
+# nosh-cached-tool: antigravity
+USER root
+COPY --from=nosh-tool-cache --chown=${USERNAME}:${USERNAME} antigravity/bin/agy /home/${USERNAME}/.local/bin/agy
+LABEL io.notty.feature.antigravity="true"
+USER ${USERNAME}

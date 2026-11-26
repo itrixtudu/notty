@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "capabilities": [
+    {
+      "id": "zig",
+      "label": "Zig 0.16.0",
+      "dockerfile": "docker/Dockerfile.nosh-zig",
+      "conflicts": [
+        "zig-0-17"
+      ]
+    },
+    {
+      "id": "durdraw",
+      "label": "Durdraw",
+      "dockerfile": "docker/Dockerfile.nosh-durdraw"
+    },
+    {
+      "id": "node",
+      "label": "Node/npm development",
+      "dockerfile": "docker/Dockerfile.nosh-node"
+    },
+    {
+      "id": "python",
+      "label": "Python/pip",
+      "dockerfile": "docker/Dockerfile.nosh-python"
+    },
+    {
+      "id": "maven",
+      "label": "Java/Maven",
+      "dockerfile": "docker/Dockerfile.nosh-maven"
+    },
+    {
+      "id": "codex",
+      "label": "Codex/OpenAI",
+      "dockerfile": "docker/Dockerfile.nosh-codex"
+    },
+    {
+      "id": "claude",
+      "label": "Claude",
+      "dockerfile": "docker/Dockerfile.nosh-claude"
+    },
+    {
+      "id": "antigravity",
+      "label": "Agy/Antigravity",
+      "dockerfile": "docker/Dockerfile.nosh-antigravity"
+    },
+    {
+      "id": "ollama",
+      "label": "Ollama",
+      "dockerfile": "docker/Dockerfile.nosh-ollama"
+    },
+    {
+      "id": "zig-0-17",
+      "label": "Zig 0.17.0",
+      "dockerfile": "docker/Dockerfile.nosh-zig-0-17",
+      "conflicts": [
+        "zig"
+      ]
+    },
+    {
+      "id": "collab",
+      "label": "Collab",
+      "dockerfile": "docker/Dockerfile.nosh-collab",
+      "category": "service"
+    },
+    {
+      "id": "notty-mcp",
+      "label": "Notty MCP",
+      "dockerfile": "docker/Dockerfile.nosh-notty-mcp",
+      "category": "service"
+    }
+  ]
+}

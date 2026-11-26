@@ -1,0 +1,70 @@
+{
+  "kind": "NoshSetupProject",
+  "schemaVersion": 1,
+  "revision": 25,
+  "workloads": {
+    "dev": {
+      "mode": "unmanaged",
+      "image": {
+        "source": "dockerfile",
+        "reference": "nosh-dev-zig",
+        "dockerfile": "docker/Dockerfile.nosh-zig",
+        "context": ".",
+        "target": "",
+        "features": [
+          "zig",
+          "node",
+          "python",
+          "codex",
+          "ollama"
+        ],
+        "baseImage": "nosh-dev:latest"
+      },
+      "command": [],
+      "policyInputs": [],
+      "workingDirectory": "",
+      "agentState": [
+        "codex"
+      ],
+      "artifactPaths": [],
+      "displayName": "",
+      "networkReview": null
+    },
+    "build": {
+      "mode": "unmanaged",
+      "image": {
+        "source": "existing",
+        "reference": "",
+        "dockerfile": "",
+        "context": ".",
+        "target": "",
+        "features": []
+      },
+      "command": [],
+      "policyInputs": [],
+      "workingDirectory": "",
+      "agentState": [],
+      "artifactPaths": [],
+      "displayName": "",
+      "networkReview": null
+    },
+    "run": {
+      "mode": "unmanaged",
+      "image": {
+        "source": "existing",
+        "reference": "",
+        "dockerfile": "",
+        "context": ".",
+        "target": "",
+        "features": []
+      },
+      "command": [],
+      "policyInputs": [],
+      "workingDirectory": "",
+      "agentState": [],
+      "artifactPaths": [],
+      "displayName": "",
+      "networkReview": null
+    }
+  }
+}

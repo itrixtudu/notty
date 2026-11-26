@@ -1,0 +1,14 @@
+# All dependencies must already be present in the caller-supplied runtime image.
+ARG BURP_RUNTIME_IMAGE
+FROM ${BURP_RUNTIME_IMAGE}
+LABEL io.notty.burp.ui-abi="1" io.notty.burp.version="2026.11.1"
+USER root
+COPY burp.jar /opt/nosh-burp/burp.jar
+COPY nosh-burp-supervisor.py nosh-burp-web.py /usr/local/libexec/
+RUN command -v java && command -v keytool && command -v Xvfb && command -v openbox \
+    && command -v x11vnc && command -v websockify && command -v python3 \
+    && test -f /usr/share/novnc/vnc.html \
+    && chmod 0555 /usr/local/libexec/nosh-burp-*.py && chmod 0444 /opt/nosh-burp/burp.jar
+ENV HOME=/private/home DISPLAY=:99 PYTHONDONTWRITEBYTECODE=1
+USER 1000:1000
+ENTRYPOINT ["python3", "-I", "/usr/local/libexec/nosh-burp-supervisor.py"]

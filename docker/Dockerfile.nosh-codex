@@ -1,0 +1,12 @@
+ARG NOSH_IMAGE=nosh:latest
+FROM ${NOSH_IMAGE}
+ARG USERNAME=notty
+# nosh-cached-tool: codex
+USER root
+COPY --from=nosh-tool-cache codex/opt/codex/packages /opt/codex/packages
+COPY --from=nosh-tool-cache codex/entrypoint.txt /opt/codex/cache-entrypoint
+RUN set -eu; entrypoint="$(cat /opt/codex/cache-entrypoint)"; \
+    case "$entrypoint" in *..*|/*) exit 1;; packages/standalone/releases/*/bin/codex) ;; *) exit 1;; esac; \
+    test -x "/opt/codex/$entrypoint"; ln -sfn "/opt/codex/$entrypoint" /usr/local/bin/codex
+LABEL io.notty.feature.codex="true"
+USER ${USERNAME}

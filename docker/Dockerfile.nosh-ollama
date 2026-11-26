@@ -1,0 +1,9 @@
+ARG NOSH_IMAGE=nosh:latest
+FROM ${NOSH_IMAGE}
+ARG USERNAME=notty
+# nosh-cached-tool: ollama
+USER root
+COPY --from=nosh-tool-cache ollama/bin/ollama /usr/local/bin/ollama
+COPY --from=nosh-tool-cache ollama/lib/ollama /usr/local/lib/ollama
+LABEL io.notty.feature.ollama="true"
+USER ${USERNAME}

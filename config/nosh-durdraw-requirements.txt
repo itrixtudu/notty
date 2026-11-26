@@ -1,0 +1,2 @@
+# Published pure-Python wheel; avoid unpinned dependencies or source builds.
+durdraw==0.30.1 --hash=sha256:b0b7cd08ff2bec0ca98e950deababc6efdd61b91dc0e7d437ed9c47559d75453

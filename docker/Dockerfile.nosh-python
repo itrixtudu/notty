@@ -1,0 +1,18 @@
+ARG NOSH_IMAGE=nosh:latest
+FROM ${NOSH_IMAGE}
+USER root
+ARG USERNAME=notty
+ARG NOSH_HTTP_CAPTURE=0
+ARG NOSH_HTTP_CAPTURE_CA_FILE=/usr/local/share/ca-certificates/nosh-http-capture.crt
+RUN --mount=type=secret,id=nosh-http-ca \
+    set -eu; \
+    if [ "$NOSH_HTTP_CAPTURE" = 1 ]; then \
+      install -D -m 0444 /run/secrets/nosh-http-ca "$NOSH_HTTP_CAPTURE_CA_FILE"; update-ca-certificates; \
+    fi; \
+    apt-get update; apt-get install -y --no-install-recommends python3 python3-pip python3-venv; \
+    rm -rf /var/lib/apt/lists/*; \
+    if [ "$NOSH_HTTP_CAPTURE" = 1 ]; then \
+      rm -f -- "$NOSH_HTTP_CAPTURE_CA_FILE"; update-ca-certificates; \
+    fi
+LABEL io.notty.feature.python="true"
+USER ${USERNAME}

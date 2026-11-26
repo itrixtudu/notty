@@ -1,0 +1,37 @@
+# Build context: repository root. Used by the manual builder and automatic setup startup.
+ARG NODE_IMAGE=node:24.18.0-bookworm-slim@sha256:cb4e8f7c443347358b7875e717c29e27bf9befc8f5a26cf18af3c3dec80e58c5
+FROM ${NODE_IMAGE} AS build
+# Keep compilation and package installation at lower CPU priority.
+SHELL ["/usr/bin/nice", "-n", "10", "/bin/sh", "-c"]
+ENV NEXT_TELEMETRY_DISABLED=1 NPM_CONFIG_FUND=false NPM_CONFIG_UPDATE_NOTIFIER=false
+WORKDIR /app
+COPY policy-review/package.json policy-review/package-lock.json ./
+RUN npm ci --include=dev --ignore-scripts
+COPY policy-review/components ./components
+COPY policy-review/modules ./modules
+COPY policy-review/pages ./pages
+COPY policy-review/styles ./styles
+COPY policy-review/tests ./tests
+COPY policy-review/next.config.js policy-review/setup-server.cjs ./
+RUN mkdir -p public/vendor \
+    && cp node_modules/@xterm/xterm/lib/xterm.js public/vendor/xterm.js \
+    && cp node_modules/@xterm/xterm/css/xterm.css public/vendor/xterm.css \
+    && cp node_modules/@xterm/addon-fit/lib/addon-fit.js public/vendor/xterm-fit.js \
+    && npm run test:run && npm run build \
+    && npm prune --omit=dev --ignore-scripts
+
+SHELL ["/bin/sh", "-c"]
+
+FROM ${NODE_IMAGE} AS runtime
+LABEL io.notty.setup.ui-abi="1"
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOME=/tmp
+WORKDIR /app
+COPY --from=build /app/package.json /app/package-lock.json /app/next.config.js /app/setup-server.cjs ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/.next ./.next
+COPY --from=build /app/public ./public
+USER node
+# Intentionally no EXPOSE or TCP healthcheck: only the private Unix socket exists.
+HEALTHCHECK --interval=5s --timeout=2s --start-period=10s --retries=6 \
+  CMD ["node", "-e", "require('node:http').get({socketPath:process.env.NOSH_SETUP_SOCKET,path:'/_setup/health'},r=>{r.resume();process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
+CMD ["node", "setup-server.cjs"]

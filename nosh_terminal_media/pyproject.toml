@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nosh-terminal-media"
+version = "0.1.0"
+description = "Kitty graphics terminal PNG blitting and local OGG playback"
+requires-python = ">=3.9"
+
+[tool.setuptools.packages.find]
+where = ["."]

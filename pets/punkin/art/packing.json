@@ -1,0 +1,1591 @@
+{
+  "source": "art/generated-poses.png",
+  "source_sha256": "27a7523feae35ddbf5346e556f3af5b9db5bfe027fd3c93a101e2c5bb6a276ba",
+  "atlas_sha256": "66b7acc607d95a681abe5a9c122f108bf3992ddc36e73ce31a7f51e8eda700d9",
+  "cells": [
+    {
+      "row": 0,
+      "column": 0,
+      "source_box": [
+        0,
+        0,
+        142,
+        165
+      ],
+      "alpha_bounds": [
+        40,
+        60,
+        127,
+        142
+      ],
+      "scale": 1.6,
+      "placement": [
+        26,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 0,
+      "column": 1,
+      "source_box": [
+        142,
+        0,
+        284,
+        165
+      ],
+      "alpha_bounds": [
+        38,
+        60,
+        124,
+        141
+      ],
+      "scale": 1.6,
+      "placement": [
+        27,
+        66
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 0,
+      "column": 2,
+      "source_box": [
+        284,
+        0,
+        426,
+        165
+      ],
+      "alpha_bounds": [
+        35,
+        59,
+        122,
+        142
+      ],
+      "scale": 1.6,
+      "placement": [
+        26,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 0,
+      "column": 3,
+      "source_box": [
+        426,
+        0,
+        568,
+        165
+      ],
+      "alpha_bounds": [
+        26,
+        60,
+        115,
+        142
+      ],
+      "scale": 1.6,
+      "placement": [
+        25,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 0,
+      "column": 4,
+      "source_box": [
+        568,
+        0,
+        710,
+        165
+      ],
+      "alpha_bounds": [
+        23,
+        60,
+        110,
+        142
+      ],
+      "scale": 1.6,
+      "placement": [
+        26,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 0,
+      "column": 5,
+      "source_box": [
+        710,
+        0,
+        852,
+        165
+      ],
+      "alpha_bounds": [
+        14,
+        62,
+        105,
+        142
+      ],
+      "scale": 1.6,
+      "placement": [
+        23,
+        68
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 0,
+      "column": 6,
+      "source_box": [
+        852,
+        0,
+        994,
+        165
+      ],
+      "alpha_bounds": [
+        13,
+        58,
+        101,
+        142
+      ],
+      "scale": 1.6,
+      "placement": [
+        25,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 0,
+      "column": 7,
+      "source_box": [
+        994,
+        0,
+        1136,
+        165
+      ],
+      "alpha_bounds": [
+        10,
+        58,
+        100,
+        141
+      ],
+      "scale": 1.6,
+      "placement": [
+        24,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 1,
+      "column": 0,
+      "source_box": [
+        0,
+        165,
+        142,
+        296
+      ],
+      "alpha_bounds": [
+        40,
+        27,
+        130,
+        107
+      ],
+      "scale": 1.6,
+      "placement": [
+        24,
+        68
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 1,
+      "column": 1,
+      "source_box": [
+        142,
+        165,
+        284,
+        296
+      ],
+      "alpha_bounds": [
+        33,
+        28,
+        128,
+        107
+      ],
+      "scale": 1.6,
+      "placement": [
+        20,
+        70
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 1,
+      "column": 2,
+      "source_box": [
+        284,
+        165,
+        426,
+        296
+      ],
+      "alpha_bounds": [
+        25,
+        28,
+        122,
+        108
+      ],
+      "scale": 1.6,
+      "placement": [
+        18,
+        68
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 1,
+      "column": 3,
+      "source_box": [
+        426,
+        165,
+        568,
+        296
+      ],
+      "alpha_bounds": [
+        24,
+        28,
+        117,
+        108
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        68
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 1,
+      "column": 4,
+      "source_box": [
+        568,
+        165,
+        710,
+        296
+      ],
+      "alpha_bounds": [
+        17,
+        28,
+        111,
+        108
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        68
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 1,
+      "column": 5,
+      "source_box": [
+        710,
+        165,
+        852,
+        296
+      ],
+      "alpha_bounds": [
+        17,
+        28,
+        108,
+        109
+      ],
+      "scale": 1.6,
+      "placement": [
+        23,
+        66
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 1,
+      "column": 6,
+      "source_box": [
+        852,
+        165,
+        994,
+        296
+      ],
+      "alpha_bounds": [
+        7,
+        28,
+        100,
+        109
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        66
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 1,
+      "column": 7,
+      "source_box": [
+        994,
+        165,
+        1136,
+        296
+      ],
+      "alpha_bounds": [
+        3,
+        29,
+        99,
+        109
+      ],
+      "scale": 1.6,
+      "placement": [
+        19,
+        68
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 2,
+      "column": 0,
+      "source_box": [
+        0,
+        296,
+        142,
+        430
+      ],
+      "alpha_bounds": [
+        39,
+        30,
+        135,
+        109
+      ],
+      "scale": 1.6,
+      "placement": [
+        19,
+        70
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 2,
+      "column": 1,
+      "source_box": [
+        142,
+        296,
+        284,
+        430
+      ],
+      "alpha_bounds": [
+        38,
+        30,
+        131,
+        109
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        70
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 2,
+      "column": 2,
+      "source_box": [
+        284,
+        296,
+        426,
+        430
+      ],
+      "alpha_bounds": [
+        35,
+        30,
+        128,
+        109
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        70
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 2,
+      "column": 3,
+      "source_box": [
+        426,
+        296,
+        568,
+        430
+      ],
+      "alpha_bounds": [
+        24,
+        31,
+        121,
+        110
+      ],
+      "scale": 1.6,
+      "placement": [
+        18,
+        70
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 2,
+      "column": 4,
+      "source_box": [
+        568,
+        296,
+        710,
+        430
+      ],
+      "alpha_bounds": [
+        23,
+        30,
+        118,
+        110
+      ],
+      "scale": 1.6,
+      "placement": [
+        20,
+        68
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 2,
+      "column": 5,
+      "source_box": [
+        710,
+        296,
+        852,
+        430
+      ],
+      "alpha_bounds": [
+        16,
+        31,
+        111,
+        110
+      ],
+      "scale": 1.6,
+      "placement": [
+        20,
+        70
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 2,
+      "column": 6,
+      "source_box": [
+        852,
+        296,
+        994,
+        430
+      ],
+      "alpha_bounds": [
+        16,
+        30,
+        108,
+        109
+      ],
+      "scale": 1.6,
+      "placement": [
+        22,
+        70
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 2,
+      "column": 7,
+      "source_box": [
+        994,
+        296,
+        1136,
+        430
+      ],
+      "alpha_bounds": [
+        10,
+        33,
+        105,
+        110
+      ],
+      "scale": 1.6,
+      "placement": [
+        20,
+        73
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 3,
+      "column": 0,
+      "source_box": [
+        0,
+        430,
+        142,
+        565
+      ],
+      "alpha_bounds": [
+        41,
+        34,
+        140,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        17,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 3,
+      "column": 1,
+      "source_box": [
+        142,
+        430,
+        284,
+        565
+      ],
+      "alpha_bounds": [
+        37,
+        34,
+        139,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        14,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 3,
+      "column": 2,
+      "source_box": [
+        284,
+        430,
+        426,
+        565
+      ],
+      "alpha_bounds": [
+        36,
+        33,
+        136,
+        117
+      ],
+      "scale": 1.6,
+      "placement": [
+        16,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 3,
+      "column": 3,
+      "source_box": [
+        426,
+        430,
+        568,
+        565
+      ],
+      "alpha_bounds": [
+        26,
+        34,
+        125,
+        115
+      ],
+      "scale": 1.6,
+      "placement": [
+        17,
+        66
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 3,
+      "column": 4,
+      "source_box": [
+        568,
+        430,
+        710,
+        565
+      ],
+      "alpha_bounds": [
+        22,
+        34,
+        127,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        12,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 3,
+      "column": 5,
+      "source_box": [
+        710,
+        430,
+        852,
+        565
+      ],
+      "alpha_bounds": [
+        19,
+        33,
+        120,
+        117
+      ],
+      "scale": 1.6,
+      "placement": [
+        15,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 3,
+      "column": 6,
+      "source_box": [
+        852,
+        430,
+        994,
+        565
+      ],
+      "alpha_bounds": [
+        15,
+        34,
+        110,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        20,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 3,
+      "column": 7,
+      "source_box": [
+        994,
+        430,
+        1136,
+        565
+      ],
+      "alpha_bounds": [
+        9,
+        34,
+        103,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 4,
+      "column": 0,
+      "source_box": [
+        0,
+        565,
+        142,
+        716
+      ],
+      "alpha_bounds": [
+        41,
+        42,
+        130,
+        124
+      ],
+      "scale": 1.6,
+      "placement": [
+        25,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 4,
+      "column": 1,
+      "source_box": [
+        142,
+        565,
+        284,
+        716
+      ],
+      "alpha_bounds": [
+        35,
+        41,
+        123,
+        124
+      ],
+      "scale": 1.6,
+      "placement": [
+        25,
+        61
+      ],
+      "flight_lift": 2
+    },
+    {
+      "row": 4,
+      "column": 2,
+      "source_box": [
+        284,
+        565,
+        426,
+        716
+      ],
+      "alpha_bounds": [
+        24,
+        34,
+        124,
+        119
+      ],
+      "scale": 1.6,
+      "placement": [
+        16,
+        44
+      ],
+      "flight_lift": 16
+    },
+    {
+      "row": 4,
+      "column": 3,
+      "source_box": [
+        426,
+        565,
+        568,
+        716
+      ],
+      "alpha_bounds": [
+        24,
+        28,
+        117,
+        113
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        32
+      ],
+      "flight_lift": 28
+    },
+    {
+      "row": 4,
+      "column": 4,
+      "source_box": [
+        568,
+        565,
+        710,
+        716
+      ],
+      "alpha_bounds": [
+        22,
+        33,
+        115,
+        120
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        45
+      ],
+      "flight_lift": 12
+    },
+    {
+      "row": 4,
+      "column": 5,
+      "source_box": [
+        710,
+        565,
+        852,
+        716
+      ],
+      "alpha_bounds": [
+        12,
+        39,
+        115,
+        124
+      ],
+      "scale": 1.6,
+      "placement": [
+        13,
+        60
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 4,
+      "column": 6,
+      "source_box": [
+        852,
+        565,
+        994,
+        716
+      ],
+      "alpha_bounds": [
+        12,
+        40,
+        109,
+        123
+      ],
+      "scale": 1.6,
+      "placement": [
+        18,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 4,
+      "column": 7,
+      "source_box": [
+        994,
+        565,
+        1136,
+        716
+      ],
+      "alpha_bounds": [
+        8,
+        40,
+        101,
+        125
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        60
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 5,
+      "column": 0,
+      "source_box": [
+        0,
+        716,
+        142,
+        855
+      ],
+      "alpha_bounds": [
+        41,
+        29,
+        136,
+        110
+      ],
+      "scale": 1.6,
+      "placement": [
+        20,
+        66
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 5,
+      "column": 1,
+      "source_box": [
+        142,
+        716,
+        284,
+        855
+      ],
+      "alpha_bounds": [
+        32,
+        28,
+        132,
+        110
+      ],
+      "scale": 1.6,
+      "placement": [
+        16,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 5,
+      "column": 2,
+      "source_box": [
+        284,
+        716,
+        426,
+        855
+      ],
+      "alpha_bounds": [
+        28,
+        27,
+        127,
+        108
+      ],
+      "scale": 1.6,
+      "placement": [
+        17,
+        66
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 5,
+      "column": 3,
+      "source_box": [
+        426,
+        716,
+        568,
+        855
+      ],
+      "alpha_bounds": [
+        25,
+        27,
+        121,
+        110
+      ],
+      "scale": 1.6,
+      "placement": [
+        19,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 5,
+      "column": 4,
+      "source_box": [
+        568,
+        716,
+        710,
+        855
+      ],
+      "alpha_bounds": [
+        21,
+        29,
+        115,
+        112
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 5,
+      "column": 5,
+      "source_box": [
+        710,
+        716,
+        852,
+        855
+      ],
+      "alpha_bounds": [
+        14,
+        28,
+        110,
+        112
+      ],
+      "scale": 1.6,
+      "placement": [
+        19,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 5,
+      "column": 6,
+      "source_box": [
+        852,
+        716,
+        994,
+        855
+      ],
+      "alpha_bounds": [
+        13,
+        30,
+        107,
+        112
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        65
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 5,
+      "column": 7,
+      "source_box": [
+        994,
+        716,
+        1136,
+        855
+      ],
+      "alpha_bounds": [
+        8,
+        29,
+        100,
+        112
+      ],
+      "scale": 1.6,
+      "placement": [
+        22,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 6,
+      "column": 0,
+      "source_box": [
+        0,
+        855,
+        142,
+        995
+      ],
+      "alpha_bounds": [
+        41,
+        29,
+        132,
+        114
+      ],
+      "scale": 1.6,
+      "placement": [
+        23,
+        60
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 6,
+      "column": 1,
+      "source_box": [
+        142,
+        855,
+        284,
+        995
+      ],
+      "alpha_bounds": [
+        36,
+        29,
+        130,
+        112
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 6,
+      "column": 2,
+      "source_box": [
+        284,
+        855,
+        426,
+        995
+      ],
+      "alpha_bounds": [
+        27,
+        29,
+        127,
+        113
+      ],
+      "scale": 1.6,
+      "placement": [
+        16,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 6,
+      "column": 3,
+      "source_box": [
+        426,
+        855,
+        568,
+        995
+      ],
+      "alpha_bounds": [
+        22,
+        28,
+        117,
+        113
+      ],
+      "scale": 1.6,
+      "placement": [
+        20,
+        60
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 6,
+      "column": 4,
+      "source_box": [
+        568,
+        855,
+        710,
+        995
+      ],
+      "alpha_bounds": [
+        18,
+        29,
+        112,
+        113
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 6,
+      "column": 5,
+      "source_box": [
+        710,
+        855,
+        852,
+        995
+      ],
+      "alpha_bounds": [
+        10,
+        28,
+        110,
+        113
+      ],
+      "scale": 1.6,
+      "placement": [
+        16,
+        60
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 6,
+      "column": 6,
+      "source_box": [
+        852,
+        855,
+        994,
+        995
+      ],
+      "alpha_bounds": [
+        12,
+        26,
+        106,
+        112
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        58
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 6,
+      "column": 7,
+      "source_box": [
+        994,
+        855,
+        1136,
+        995
+      ],
+      "alpha_bounds": [
+        7,
+        30,
+        100,
+        113
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 7,
+      "column": 0,
+      "source_box": [
+        0,
+        995,
+        142,
+        1135
+      ],
+      "alpha_bounds": [
+        40,
+        31,
+        131,
+        115
+      ],
+      "scale": 1.6,
+      "placement": [
+        23,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 7,
+      "column": 1,
+      "source_box": [
+        142,
+        995,
+        284,
+        1135
+      ],
+      "alpha_bounds": [
+        37,
+        32,
+        130,
+        115
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 7,
+      "column": 2,
+      "source_box": [
+        284,
+        995,
+        426,
+        1135
+      ],
+      "alpha_bounds": [
+        31,
+        32,
+        127,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        19,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 7,
+      "column": 3,
+      "source_box": [
+        426,
+        995,
+        568,
+        1135
+      ],
+      "alpha_bounds": [
+        26,
+        33,
+        122,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        19,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 7,
+      "column": 4,
+      "source_box": [
+        568,
+        995,
+        710,
+        1135
+      ],
+      "alpha_bounds": [
+        19,
+        31,
+        115,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        19,
+        60
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 7,
+      "column": 5,
+      "source_box": [
+        710,
+        995,
+        852,
+        1135
+      ],
+      "alpha_bounds": [
+        18,
+        31,
+        109,
+        115
+      ],
+      "scale": 1.6,
+      "placement": [
+        23,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 7,
+      "column": 6,
+      "source_box": [
+        852,
+        995,
+        994,
+        1135
+      ],
+      "alpha_bounds": [
+        13,
+        33,
+        104,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        23,
+        63
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 7,
+      "column": 7,
+      "source_box": [
+        994,
+        995,
+        1136,
+        1135
+      ],
+      "alpha_bounds": [
+        8,
+        32,
+        102,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 8,
+      "column": 0,
+      "source_box": [
+        0,
+        1135,
+        142,
+        1385
+      ],
+      "alpha_bounds": [
+        40,
+        33,
+        133,
+        117
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 8,
+      "column": 1,
+      "source_box": [
+        142,
+        1135,
+        284,
+        1385
+      ],
+      "alpha_bounds": [
+        33,
+        32,
+        129,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        19,
+        62
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 8,
+      "column": 2,
+      "source_box": [
+        284,
+        1135,
+        426,
+        1385
+      ],
+      "alpha_bounds": [
+        31,
+        29,
+        124,
+        115
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        58
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 8,
+      "column": 3,
+      "source_box": [
+        426,
+        1135,
+        568,
+        1385
+      ],
+      "alpha_bounds": [
+        24,
+        36,
+        118,
+        116
+      ],
+      "scale": 1.6,
+      "placement": [
+        21,
+        68
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 8,
+      "column": 4,
+      "source_box": [
+        568,
+        1135,
+        710,
+        1385
+      ],
+      "alpha_bounds": [
+        20,
+        33,
+        117,
+        118
+      ],
+      "scale": 1.6,
+      "placement": [
+        18,
+        60
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 8,
+      "column": 5,
+      "source_box": [
+        710,
+        1135,
+        852,
+        1385
+      ],
+      "alpha_bounds": [
+        18,
+        33,
+        113,
+        118
+      ],
+      "scale": 1.6,
+      "placement": [
+        20,
+        60
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 8,
+      "column": 6,
+      "source_box": [
+        852,
+        1135,
+        994,
+        1385
+      ],
+      "alpha_bounds": [
+        10,
+        28,
+        101,
+        117
+      ],
+      "scale": 1.6,
+      "placement": [
+        23,
+        54
+      ],
+      "flight_lift": 0
+    },
+    {
+      "row": 8,
+      "column": 7,
+      "source_box": [
+        994,
+        1135,
+        1136,
+        1385
+      ],
+      "alpha_bounds": [
+        4,
+        32,
+        105,
+        114
+      ],
+      "scale": 1.6,
+      "placement": [
+        15,
+        65
+      ],
+      "flight_lift": 0
+    }
+  ]
+}

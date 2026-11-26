@@ -1,0 +1,54 @@
+# Build the base first: ./scripts/build-nosh.sh
+# Then build with the same USERNAME used for the base image:
+# docker build -f docker/Dockerfile.nosh-zig --build-arg USERNAME="$(id -un)" -t nosh-zig .
+# Launch from your project directory: nosh --image nosh-zig
+ARG NOSH_IMAGE=nosh:latest
+FROM ${NOSH_IMAGE}
+
+USER root
+ARG USERNAME=notty
+ARG NOSH_HTTP_CAPTURE=0
+ARG NOSH_HTTP_CAPTURE_CA_FILE=/usr/local/share/ca-certificates/nosh-http-capture.crt
+
+RUN --mount=type=secret,id=nosh-http-ca \
+    set -eu; \
+    if [ "$NOSH_HTTP_CAPTURE" = 1 ]; then \
+      install -D -m 0444 /run/secrets/nosh-http-ca "$NOSH_HTTP_CAPTURE_CA_FILE"; \
+      update-ca-certificates; \
+    fi; \
+    apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Official Zig 0.16.0 archives, pinned separately for each supported architecture.
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) \
+        zig_arch=x86_64; \
+        zig_sha256=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00; \
+        ;; \
+      arm64) \
+        zig_arch=aarch64; \
+        zig_sha256=ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17; \
+        ;; \
+      *) echo 'Unsupported Zig architecture' >&2; exit 1 ;; \
+    esac; \
+    curl --fail --location --retry 3 \
+      "https://ziglang.org/download/0.16.0/zig-${zig_arch}-linux-0.16.0.tar.xz" \
+      --output /tmp/zig.tar.xz; \
+    printf '%s  %s\n' "$zig_sha256" /tmp/zig.tar.xz | sha256sum --check -; \
+    rm -rf /opt/zig; \
+    mkdir -p /opt/zig; \
+    tar -xJf /tmp/zig.tar.xz --strip-components=1 -C /opt/zig; \
+    rm /tmp/zig.tar.xz; \
+    ln -sfn /opt/zig/zig /usr/local/bin/zig; \
+    test "$(zig version)" = 0.16.0; \
+    id "$USERNAME" >/dev/null; \
+    if [ "$NOSH_HTTP_CAPTURE" = 1 ]; then \
+      rm -f -- "$NOSH_HTTP_CAPTURE_CA_FILE"; update-ca-certificates; \
+    fi
+
+USER ${USERNAME}
+
+LABEL io.notty.feature.zig="0.16.0"

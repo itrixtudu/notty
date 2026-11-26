@@ -1,0 +1,39 @@
+# Build context is the pinned Ghostty checkout containing its complete zig-out.
+# Both Nosh bases must use the same pinned Debian trixie Node image.
+ARG NOSH_FEATURE_BASE=nosh-ghostty-feature-base
+ARG NOSH_RUNTIME_BASE=nosh-ghostty-base
+FROM ${NOSH_FEATURE_BASE} AS runtime-dependencies
+USER root
+ARG NOSH_HTTP_CAPTURE=0
+ARG NOSH_HTTP_CAPTURE_CA_FILE=/usr/local/share/ca-certificates/nosh-http-capture.crt
+RUN --mount=type=secret,id=nosh-http-ca \
+    set -eu; \
+    if [ "$NOSH_HTTP_CAPTURE" = 1 ]; then \
+      install -D -m 0444 /run/secrets/nosh-http-ca "$NOSH_HTTP_CAPTURE_CA_FILE"; update-ca-certificates; \
+    fi; \
+    apt-get update; apt-get install -y --no-install-recommends \
+      libgtk-4-1 libadwaita-1-0 libgtk4-layer-shell0 libegl1 libgl1-mesa-dri fonts-dejavu-core; \
+    rm -rf /var/lib/apt/lists/* /usr/lib/apt /usr/lib/dpkg; \
+    if [ "$NOSH_HTTP_CAPTURE" = 1 ]; then \
+      rm -f -- "$NOSH_HTTP_CAPTURE_CA_FILE"; update-ca-certificates; \
+    fi
+
+FROM ${NOSH_RUNTIME_BASE} AS runtime
+ARG USERNAME=notty
+USER root
+# Only runtime libraries/resources cross from the dependency stage. Never its
+# package commands, agent homes, or development image filesystem.
+COPY --from=runtime-dependencies /usr/lib/ /usr/lib/
+COPY --from=runtime-dependencies /usr/share/ /usr/share/
+COPY zig-out/ /usr/local/
+RUN ldconfig \
+    && test -x /usr/local/bin/ghostty \
+    && test ! -e /usr/lib/apt && test ! -e /usr/lib/dpkg \
+    && for executable in npm npx apt apt-get dpkg rpm nc ncat netcat gcc g++ cc zig codex claude agy; do \
+      if command -v "$executable" >/dev/null 2>&1; then echo "Unexpected runtime executable: $executable" >&2; exit 1; fi; \
+    done
+ENV LD_LIBRARY_PATH=/usr/local/lib
+USER ${USERNAME}
+WORKDIR /home/${USERNAME}
+ENTRYPOINT []
+CMD ["/usr/local/bin/ghostty"]

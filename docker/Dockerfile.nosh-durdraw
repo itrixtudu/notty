@@ -1,0 +1,29 @@
+# Standalone: build the Nosh base, then pass its tag as NOSH_IMAGE.
+ARG NOSH_IMAGE=nosh:latest
+FROM ${NOSH_IMAGE}
+USER root
+ARG USERNAME=notty
+ARG NOSH_HTTP_CAPTURE=0
+ARG NOSH_HTTP_CAPTURE_CA_FILE=/usr/local/share/ca-certificates/nosh-http-capture.crt
+COPY config/nosh-durdraw-requirements.txt /opt/durdraw/requirements.txt
+RUN --mount=type=secret,id=nosh-http-ca \
+    set -eu; \
+    if [ "$NOSH_HTTP_CAPTURE" = 1 ]; then \
+      install -D -m 0444 /run/secrets/nosh-http-ca "$NOSH_HTTP_CAPTURE_CA_FILE"; \
+      update-ca-certificates; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends python3-venv; \
+    python3 -m venv /opt/durdraw/venv; \
+    PIP_CERT=/etc/ssl/certs/ca-certificates.crt /opt/durdraw/venv/bin/pip install --no-cache-dir --only-binary=:all: --require-hashes -r /opt/durdraw/requirements.txt; \
+    for command in durdraw durview durfetch; do \
+      test -x "/opt/durdraw/venv/bin/$command"; \
+      ln -s "/opt/durdraw/venv/bin/$command" "/usr/local/bin/$command"; \
+    done; \
+    /opt/durdraw/venv/bin/python -c 'import importlib.metadata; assert importlib.metadata.version("durdraw") == "0.30.1"'; \
+    rm -rf /var/lib/apt/lists/*; \
+    if [ "$NOSH_HTTP_CAPTURE" = 1 ]; then \
+      rm -f -- "$NOSH_HTTP_CAPTURE_CA_FILE"; update-ca-certificates; \
+    fi
+LABEL io.notty.capability.durdraw="0.30.1"
+USER ${USERNAME}

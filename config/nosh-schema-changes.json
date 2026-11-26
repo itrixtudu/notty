@@ -1,0 +1,66 @@
+{
+  "kind": "NoshSchemaChanges",
+  "schemaVersion": 1,
+  "documents": {
+    "NoshSetupProject": {
+      "supportedVersion": 1,
+      "changes": [
+        {
+          "version": 1,
+          "compatibility": "breaking",
+          "summary": "Project setup uses explicit DEV, BUILD, and RUN workloads with revisioned image, command, and policy selections. Other schema versions require a matching Nosh installation or an explicitly reviewed configuration update; startup preserves the saved file."
+        },
+        {
+          "version": 1,
+          "compatibility": "compatible",
+          "summary": "Optional workload controls receive current defaults when omitted; reading a supported document does not reset its saved selections."
+        },
+        {
+          "version": 1,
+          "compatibility": "compatible",
+          "summary": "Structurally valid saved workloads and image nodes remain editable when an installed capability or recipe stage is unavailable. Setup and status report each affected selection; only execution of its dependent workload or image branch is blocked. Saving other settings does not rewrite invalid Dockerfile metadata."
+        }
+      ]
+    },
+    "NoshImageMetadata": {
+      "supportedVersion": 1,
+      "changes": [
+        {
+          "version": 1,
+          "compatibility": "breaking",
+          "summary": "Dockerfile header comments use nosh-image JSON with integer version 1, a features list, and optional hostRequirements. Unsupported metadata is preserved and diagnosed with its Dockerfile path; explicitly edit the header or select another Dockerfile before using that workload. This version is independent of setup schemaVersion and image ABI labels."
+        }
+      ]
+    },
+    "NoshAliases": {
+      "supportedVersion": 1,
+      "changes": [
+        {
+          "version": 1,
+          "compatibility": "breaking",
+          "summary": "Aliases use an object with kind NoshAliases, integer schemaVersion 1, and an aliases object mapping names to Bash commands. Unversioned alias maps are preserved but require an explicit update to this envelope."
+        }
+      ]
+    },
+    "NoshProject": {
+      "supportedVersion": 1,
+      "changes": [
+        {
+          "version": 1,
+          "compatibility": "breaking",
+          "summary": "Project execution settings declare kind NoshProject, integer schemaVersion 1, and unique docker/qemu environments. Unsupported versions are preserved."
+        }
+      ]
+    },
+    "NoshRepositoryProfile": {
+      "supportedVersion": 3,
+      "changes": [
+        {
+          "version": 3,
+          "compatibility": "breaking",
+          "summary": "The private repository profile stores host and audit settings. Workload configuration belongs to .nosh/setup.json; unsupported profile versions are not silently migrated."
+        }
+      ]
+    }
+  }
+}

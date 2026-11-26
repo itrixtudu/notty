@@ -1,0 +1,1802 @@
+[
+  {
+    "state": "idle",
+    "row": 0,
+    "column": 0,
+    "source_sha256": "42e3d24bc1bad4a9cfd58bfbb84e8a8cc61cbde6de2c233f975658adeba76c32",
+    "source_box": [
+      25,
+      70,
+      368,
+      505
+    ],
+    "scale": 0.4367816091954023,
+    "anchor_x": 197.0,
+    "placement": [
+      20,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      20,
+      6,
+      172,
+      199
+    ]
+  },
+  {
+    "state": "idle",
+    "row": 0,
+    "column": 1,
+    "source_sha256": "42e3d24bc1bad4a9cfd58bfbb84e8a8cc61cbde6de2c233f975658adeba76c32",
+    "source_box": [
+      405,
+      68,
+      751,
+      505
+    ],
+    "scale": 0.4367816091954023,
+    "anchor_x": 578.5,
+    "placement": [
+      19,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      19,
+      6,
+      173,
+      199
+    ]
+  },
+  {
+    "state": "idle",
+    "row": 0,
+    "column": 2,
+    "source_sha256": "42e3d24bc1bad4a9cfd58bfbb84e8a8cc61cbde6de2c233f975658adeba76c32",
+    "source_box": [
+      807,
+      73,
+      1134,
+      505
+    ],
+    "scale": 0.4367816091954023,
+    "anchor_x": 963.5,
+    "placement": [
+      26,
+      8
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      26,
+      8,
+      171,
+      199
+    ]
+  },
+  {
+    "state": "idle",
+    "row": 0,
+    "column": 3,
+    "source_sha256": "42e3d24bc1bad4a9cfd58bfbb84e8a8cc61cbde6de2c233f975658adeba76c32",
+    "source_box": [
+      1183,
+      71,
+      1515,
+      505
+    ],
+    "scale": 0.4367816091954023,
+    "anchor_x": 1345.5,
+    "placement": [
+      24,
+      7
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      24,
+      7,
+      172,
+      199
+    ]
+  },
+  {
+    "state": "idle",
+    "row": 0,
+    "column": 4,
+    "source_sha256": "42e3d24bc1bad4a9cfd58bfbb84e8a8cc61cbde6de2c233f975658adeba76c32",
+    "source_box": [
+      25,
+      544,
+      368,
+      980
+    ],
+    "scale": 0.4367816091954023,
+    "anchor_x": 196.5,
+    "placement": [
+      20,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      20,
+      6,
+      172,
+      199
+    ]
+  },
+  {
+    "state": "idle",
+    "row": 0,
+    "column": 5,
+    "source_sha256": "42e3d24bc1bad4a9cfd58bfbb84e8a8cc61cbde6de2c233f975658adeba76c32",
+    "source_box": [
+      408,
+      543,
+      751,
+      980
+    ],
+    "scale": 0.4367816091954023,
+    "anchor_x": 579.0,
+    "placement": [
+      20,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      20,
+      6,
+      172,
+      199
+    ]
+  },
+  {
+    "state": "idle",
+    "row": 0,
+    "column": 6,
+    "source_sha256": "42e3d24bc1bad4a9cfd58bfbb84e8a8cc61cbde6de2c233f975658adeba76c32",
+    "source_box": [
+      796,
+      546,
+      1133,
+      980
+    ],
+    "scale": 0.4367816091954023,
+    "anchor_x": 969.0,
+    "placement": [
+      19,
+      7
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      19,
+      7,
+      169,
+      199
+    ]
+  },
+  {
+    "state": "idle",
+    "row": 0,
+    "column": 7,
+    "source_sha256": "42e3d24bc1bad4a9cfd58bfbb84e8a8cc61cbde6de2c233f975658adeba76c32",
+    "source_box": [
+      1176,
+      543,
+      1515,
+      980
+    ],
+    "scale": 0.4367816091954023,
+    "anchor_x": 1345.5,
+    "placement": [
+      21,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      21,
+      6,
+      172,
+      199
+    ]
+  },
+  {
+    "state": "right",
+    "row": 1,
+    "column": 0,
+    "source_sha256": "c530df7f983447c1a8e4db6042f67e6c44d472ceff45968f7db0432c645fe86d",
+    "source_box": [
+      54,
+      70,
+      357,
+      479
+    ],
+    "scale": 0.4491315136476427,
+    "anchor_x": 222.0,
+    "placement": [
+      19,
+      13
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      19,
+      13,
+      158,
+      199
+    ]
+  },
+  {
+    "state": "right",
+    "row": 1,
+    "column": 1,
+    "source_sha256": "c530df7f983447c1a8e4db6042f67e6c44d472ceff45968f7db0432c645fe86d",
+    "source_box": [
+      456,
+      81,
+      725,
+      470
+    ],
+    "scale": 0.4491315136476427,
+    "anchor_x": 600.0,
+    "placement": [
+      30,
+      21
+    ],
+    "flight_lift": 1,
+    "frame_bbox": [
+      30,
+      21,
+      154,
+      198
+    ]
+  },
+  {
+    "state": "right",
+    "row": 1,
+    "column": 2,
+    "source_sha256": "c530df7f983447c1a8e4db6042f67e6c44d472ceff45968f7db0432c645fe86d",
+    "source_box": [
+      809,
+      69,
+      1112,
+      472
+    ],
+    "scale": 0.4491315136476427,
+    "anchor_x": 986.0,
+    "placement": [
+      15,
+      12
+    ],
+    "flight_lift": 3,
+    "frame_bbox": [
+      15,
+      12,
+      154,
+      196
+    ]
+  },
+  {
+    "state": "right",
+    "row": 1,
+    "column": 3,
+    "source_sha256": "c530df7f983447c1a8e4db6042f67e6c44d472ceff45968f7db0432c645fe86d",
+    "source_box": [
+      1190,
+      59,
+      1485,
+      450
+    ],
+    "scale": 0.4491315136476427,
+    "anchor_x": 1363.5,
+    "placement": [
+      17,
+      15
+    ],
+    "flight_lift": 6,
+    "frame_bbox": [
+      17,
+      15,
+      152,
+      193
+    ]
+  },
+  {
+    "state": "right",
+    "row": 1,
+    "column": 4,
+    "source_sha256": "c530df7f983447c1a8e4db6042f67e6c44d472ceff45968f7db0432c645fe86d",
+    "source_box": [
+      53,
+      548,
+      351,
+      951
+    ],
+    "scale": 0.4491315136476427,
+    "anchor_x": 224.5,
+    "placement": [
+      18,
+      15
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      18,
+      15,
+      155,
+      199
+    ]
+  },
+  {
+    "state": "right",
+    "row": 1,
+    "column": 5,
+    "source_sha256": "c530df7f983447c1a8e4db6042f67e6c44d472ceff45968f7db0432c645fe86d",
+    "source_box": [
+      460,
+      560,
+      730,
+      948
+    ],
+    "scale": 0.4491315136476427,
+    "anchor_x": 602.5,
+    "placement": [
+      31,
+      21
+    ],
+    "flight_lift": 1,
+    "frame_bbox": [
+      31,
+      21,
+      155,
+      198
+    ]
+  },
+  {
+    "state": "right",
+    "row": 1,
+    "column": 6,
+    "source_sha256": "c530df7f983447c1a8e4db6042f67e6c44d472ceff45968f7db0432c645fe86d",
+    "source_box": [
+      810,
+      549,
+      1106,
+      952
+    ],
+    "scale": 0.4491315136476427,
+    "anchor_x": 979.0,
+    "placement": [
+      19,
+      12
+    ],
+    "flight_lift": 3,
+    "frame_bbox": [
+      19,
+      12,
+      155,
+      196
+    ]
+  },
+  {
+    "state": "right",
+    "row": 1,
+    "column": 7,
+    "source_sha256": "c530df7f983447c1a8e4db6042f67e6c44d472ceff45968f7db0432c645fe86d",
+    "source_box": [
+      1189,
+      540,
+      1493,
+      931
+    ],
+    "scale": 0.4491315136476427,
+    "anchor_x": 1367.0,
+    "placement": [
+      15,
+      15
+    ],
+    "flight_lift": 6,
+    "frame_bbox": [
+      15,
+      15,
+      154,
+      193
+    ]
+  },
+  {
+    "state": "left",
+    "row": 2,
+    "column": 0,
+    "source_sha256": "226149e362822257f2a427fa103dbe0d55b02856663aacc6f1b3bda427738aa3",
+    "source_box": [
+      73,
+      68,
+      366,
+      463
+    ],
+    "scale": 0.4641025641025641,
+    "anchor_x": 193.0,
+    "placement": [
+      39,
+      13
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      39,
+      13,
+      178,
+      199
+    ]
+  },
+  {
+    "state": "left",
+    "row": 2,
+    "column": 1,
+    "source_sha256": "226149e362822257f2a427fa103dbe0d55b02856663aacc6f1b3bda427738aa3",
+    "source_box": [
+      447,
+      71,
+      729,
+      458
+    ],
+    "scale": 0.4641025641025641,
+    "anchor_x": 565.0,
+    "placement": [
+      40,
+      16
+    ],
+    "flight_lift": 1,
+    "frame_bbox": [
+      40,
+      16,
+      174,
+      198
+    ]
+  },
+  {
+    "state": "left",
+    "row": 2,
+    "column": 2,
+    "source_sha256": "226149e362822257f2a427fa103dbe0d55b02856663aacc6f1b3bda427738aa3",
+    "source_box": [
+      823,
+      73,
+      1105,
+      463
+    ],
+    "scale": 0.4641025641025641,
+    "anchor_x": 944.0,
+    "placement": [
+      38,
+      12
+    ],
+    "flight_lift": 3,
+    "frame_bbox": [
+      38,
+      12,
+      172,
+      196
+    ]
+  },
+  {
+    "state": "left",
+    "row": 2,
+    "column": 3,
+    "source_sha256": "226149e362822257f2a427fa103dbe0d55b02856663aacc6f1b3bda427738aa3",
+    "source_box": [
+      1205,
+      62,
+      1492,
+      445
+    ],
+    "scale": 0.4641025641025641,
+    "anchor_x": 1322.5,
+    "placement": [
+      40,
+      12
+    ],
+    "flight_lift": 6,
+    "frame_bbox": [
+      40,
+      12,
+      176,
+      193
+    ]
+  },
+  {
+    "state": "left",
+    "row": 2,
+    "column": 4,
+    "source_sha256": "226149e362822257f2a427fa103dbe0d55b02856663aacc6f1b3bda427738aa3",
+    "source_box": [
+      82,
+      552,
+      371,
+      939
+    ],
+    "scale": 0.4641025641025641,
+    "anchor_x": 202.0,
+    "placement": [
+      39,
+      17
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      39,
+      17,
+      176,
+      199
+    ]
+  },
+  {
+    "state": "left",
+    "row": 2,
+    "column": 5,
+    "source_sha256": "226149e362822257f2a427fa103dbe0d55b02856663aacc6f1b3bda427738aa3",
+    "source_box": [
+      463,
+      553,
+      738,
+      933
+    ],
+    "scale": 0.4641025641025641,
+    "anchor_x": 584.0,
+    "placement": [
+      38,
+      19
+    ],
+    "flight_lift": 1,
+    "frame_bbox": [
+      38,
+      19,
+      168,
+      198
+    ]
+  },
+  {
+    "state": "left",
+    "row": 2,
+    "column": 6,
+    "source_sha256": "226149e362822257f2a427fa103dbe0d55b02856663aacc6f1b3bda427738aa3",
+    "source_box": [
+      839,
+      554,
+      1121,
+      929
+    ],
+    "scale": 0.4641025641025641,
+    "anchor_x": 961.0,
+    "placement": [
+      38,
+      19
+    ],
+    "flight_lift": 3,
+    "frame_bbox": [
+      38,
+      19,
+      172,
+      196
+    ]
+  },
+  {
+    "state": "left",
+    "row": 2,
+    "column": 7,
+    "source_sha256": "226149e362822257f2a427fa103dbe0d55b02856663aacc6f1b3bda427738aa3",
+    "source_box": [
+      1221,
+      540,
+      1502,
+      916
+    ],
+    "scale": 0.4641025641025641,
+    "anchor_x": 1341.0,
+    "placement": [
+      39,
+      16
+    ],
+    "flight_lift": 6,
+    "frame_bbox": [
+      39,
+      16,
+      172,
+      193
+    ]
+  },
+  {
+    "state": "wave",
+    "row": 3,
+    "column": 0,
+    "source_sha256": "6593796c1774ca9521108b5da85b0875c1933c0aec99692d1086e0217df7da1c",
+    "source_box": [
+      52,
+      50,
+      351,
+      476
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 199.0,
+    "placement": [
+      30,
+      8
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      30,
+      8,
+      165,
+      199
+    ]
+  },
+  {
+    "state": "wave",
+    "row": 3,
+    "column": 1,
+    "source_sha256": "6593796c1774ca9521108b5da85b0875c1933c0aec99692d1086e0217df7da1c",
+    "source_box": [
+      434,
+      47,
+      720,
+      476
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 581.0,
+    "placement": [
+      30,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      30,
+      6,
+      159,
+      199
+    ]
+  },
+  {
+    "state": "wave",
+    "row": 3,
+    "column": 2,
+    "source_sha256": "6593796c1774ca9521108b5da85b0875c1933c0aec99692d1086e0217df7da1c",
+    "source_box": [
+      807,
+      46,
+      1090,
+      477
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 953.0,
+    "placement": [
+      30,
+      5
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      30,
+      5,
+      158,
+      199
+    ]
+  },
+  {
+    "state": "wave",
+    "row": 3,
+    "column": 3,
+    "source_sha256": "6593796c1774ca9521108b5da85b0875c1933c0aec99692d1086e0217df7da1c",
+    "source_box": [
+      1182,
+      48,
+      1498,
+      476
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 1331.5,
+    "placement": [
+      28,
+      7
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      28,
+      7,
+      171,
+      199
+    ]
+  },
+  {
+    "state": "wave",
+    "row": 3,
+    "column": 4,
+    "source_sha256": "6593796c1774ca9521108b5da85b0875c1933c0aec99692d1086e0217df7da1c",
+    "source_box": [
+      51,
+      536,
+      376,
+      963
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 202.5,
+    "placement": [
+      28,
+      7
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      28,
+      7,
+      175,
+      199
+    ]
+  },
+  {
+    "state": "wave",
+    "row": 3,
+    "column": 5,
+    "source_sha256": "6593796c1774ca9521108b5da85b0875c1933c0aec99692d1086e0217df7da1c",
+    "source_box": [
+      448,
+      540,
+      756,
+      963
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 589.0,
+    "placement": [
+      32,
+      9
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      32,
+      9,
+      171,
+      199
+    ]
+  },
+  {
+    "state": "wave",
+    "row": 3,
+    "column": 6,
+    "source_sha256": "6593796c1774ca9521108b5da85b0875c1933c0aec99692d1086e0217df7da1c",
+    "source_box": [
+      812,
+      537,
+      1088,
+      964
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 957.5,
+    "placement": [
+      30,
+      7
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      30,
+      7,
+      155,
+      199
+    ]
+  },
+  {
+    "state": "wave",
+    "row": 3,
+    "column": 7,
+    "source_sha256": "6593796c1774ca9521108b5da85b0875c1933c0aec99692d1086e0217df7da1c",
+    "source_box": [
+      1189,
+      537,
+      1477,
+      964
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 1331.5,
+    "placement": [
+      32,
+      7
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      32,
+      7,
+      162,
+      199
+    ]
+  },
+  {
+    "state": "jump",
+    "row": 4,
+    "column": 0,
+    "source_sha256": "6cc28823027d571e0f2de54f89a56be2d6f322ea5e195c57ad592d86fbe7b93b",
+    "source_box": [
+      42,
+      121,
+      347,
+      489
+    ],
+    "scale": 0.457002457002457,
+    "anchor_x": 194.0,
+    "placement": [
+      25,
+      28
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      25,
+      28,
+      167,
+      199
+    ]
+  },
+  {
+    "state": "jump",
+    "row": 4,
+    "column": 1,
+    "source_sha256": "6cc28823027d571e0f2de54f89a56be2d6f322ea5e195c57ad592d86fbe7b93b",
+    "source_box": [
+      463,
+      132,
+      702,
+      488
+    ],
+    "scale": 0.457002457002457,
+    "anchor_x": 582.0,
+    "placement": [
+      40,
+      34
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      40,
+      34,
+      152,
+      199
+    ]
+  },
+  {
+    "state": "jump",
+    "row": 4,
+    "column": 2,
+    "source_sha256": "6cc28823027d571e0f2de54f89a56be2d6f322ea5e195c57ad592d86fbe7b93b",
+    "source_box": [
+      801,
+      79,
+      1125,
+      486
+    ],
+    "scale": 0.457002457002457,
+    "anchor_x": 962.0,
+    "placement": [
+      21,
+      10
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      21,
+      10,
+      172,
+      199
+    ]
+  },
+  {
+    "state": "jump",
+    "row": 4,
+    "column": 3,
+    "source_sha256": "6cc28823027d571e0f2de54f89a56be2d6f322ea5e195c57ad592d86fbe7b93b",
+    "source_box": [
+      1188,
+      57,
+      1502,
+      431
+    ],
+    "scale": 0.457002457002457,
+    "anchor_x": 1342.0,
+    "placement": [
+      24,
+      7
+    ],
+    "flight_lift": 18,
+    "frame_bbox": [
+      24,
+      7,
+      170,
+      181
+    ]
+  },
+  {
+    "state": "jump",
+    "row": 4,
+    "column": 4,
+    "source_sha256": "6cc28823027d571e0f2de54f89a56be2d6f322ea5e195c57ad592d86fbe7b93b",
+    "source_box": [
+      33,
+      560,
+      368,
+      929
+    ],
+    "scale": 0.457002457002457,
+    "anchor_x": 201.5,
+    "placement": [
+      18,
+      4
+    ],
+    "flight_lift": 24,
+    "frame_bbox": [
+      18,
+      4,
+      174,
+      175
+    ]
+  },
+  {
+    "state": "jump",
+    "row": 4,
+    "column": 5,
+    "source_sha256": "6cc28823027d571e0f2de54f89a56be2d6f322ea5e195c57ad592d86fbe7b93b",
+    "source_box": [
+      421,
+      576,
+      748,
+      950
+    ],
+    "scale": 0.457002457002457,
+    "anchor_x": 584.0,
+    "placement": [
+      20,
+      15
+    ],
+    "flight_lift": 10,
+    "frame_bbox": [
+      20,
+      15,
+      172,
+      189
+    ]
+  },
+  {
+    "state": "jump",
+    "row": 4,
+    "column": 6,
+    "source_sha256": "6cc28823027d571e0f2de54f89a56be2d6f322ea5e195c57ad592d86fbe7b93b",
+    "source_box": [
+      847,
+      629,
+      1083,
+      960
+    ],
+    "scale": 0.457002457002457,
+    "anchor_x": 964.5,
+    "placement": [
+      41,
+      45
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      41,
+      45,
+      152,
+      199
+    ]
+  },
+  {
+    "state": "jump",
+    "row": 4,
+    "column": 7,
+    "source_sha256": "6cc28823027d571e0f2de54f89a56be2d6f322ea5e195c57ad592d86fbe7b93b",
+    "source_box": [
+      1188,
+      591,
+      1501,
+      960
+    ],
+    "scale": 0.457002457002457,
+    "anchor_x": 1344.5,
+    "placement": [
+      23,
+      28
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      23,
+      28,
+      169,
+      199
+    ]
+  },
+  {
+    "state": "failed",
+    "row": 5,
+    "column": 0,
+    "source_sha256": "a1adb8ad0cb74c794cfa8c7285e8c68fcec91f3e29181c3a93c9ce98d75f527a",
+    "source_box": [
+      57,
+      87,
+      348,
+      511
+    ],
+    "scale": 0.4513064133016627,
+    "anchor_x": 199.0,
+    "placement": [
+      31,
+      5
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      31,
+      5,
+      165,
+      199
+    ]
+  },
+  {
+    "state": "failed",
+    "row": 5,
+    "column": 1,
+    "source_sha256": "a1adb8ad0cb74c794cfa8c7285e8c68fcec91f3e29181c3a93c9ce98d75f527a",
+    "source_box": [
+      448,
+      90,
+      709,
+      511
+    ],
+    "scale": 0.4513064133016627,
+    "anchor_x": 578.5,
+    "placement": [
+      36,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      36,
+      6,
+      156,
+      199
+    ]
+  },
+  {
+    "state": "failed",
+    "row": 5,
+    "column": 2,
+    "source_sha256": "a1adb8ad0cb74c794cfa8c7285e8c68fcec91f3e29181c3a93c9ce98d75f527a",
+    "source_box": [
+      821,
+      95,
+      1092,
+      511
+    ],
+    "scale": 0.4513064133016627,
+    "anchor_x": 956.0,
+    "placement": [
+      34,
+      9
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      34,
+      9,
+      159,
+      199
+    ]
+  },
+  {
+    "state": "failed",
+    "row": 5,
+    "column": 3,
+    "source_sha256": "a1adb8ad0cb74c794cfa8c7285e8c68fcec91f3e29181c3a93c9ce98d75f527a",
+    "source_box": [
+      1204,
+      136,
+      1472,
+      511
+    ],
+    "scale": 0.4513064133016627,
+    "anchor_x": 1337.5,
+    "placement": [
+      34,
+      27
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      34,
+      27,
+      158,
+      199
+    ]
+  },
+  {
+    "state": "failed",
+    "row": 5,
+    "column": 4,
+    "source_sha256": "a1adb8ad0cb74c794cfa8c7285e8c68fcec91f3e29181c3a93c9ce98d75f527a",
+    "source_box": [
+      71,
+      620,
+      337,
+      959
+    ],
+    "scale": 0.4513064133016627,
+    "anchor_x": 203.0,
+    "placement": [
+      35,
+      43
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      35,
+      43,
+      158,
+      199
+    ]
+  },
+  {
+    "state": "failed",
+    "row": 5,
+    "column": 5,
+    "source_sha256": "a1adb8ad0cb74c794cfa8c7285e8c68fcec91f3e29181c3a93c9ce98d75f527a",
+    "source_box": [
+      445,
+      604,
+      713,
+      959
+    ],
+    "scale": 0.4513064133016627,
+    "anchor_x": 580.5,
+    "placement": [
+      33,
+      36
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      33,
+      36,
+      157,
+      199
+    ]
+  },
+  {
+    "state": "failed",
+    "row": 5,
+    "column": 6,
+    "source_sha256": "a1adb8ad0cb74c794cfa8c7285e8c68fcec91f3e29181c3a93c9ce98d75f527a",
+    "source_box": [
+      820,
+      543,
+      1093,
+      959
+    ],
+    "scale": 0.4513064133016627,
+    "anchor_x": 955.0,
+    "placement": [
+      34,
+      9
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      34,
+      9,
+      160,
+      199
+    ]
+  },
+  {
+    "state": "failed",
+    "row": 5,
+    "column": 7,
+    "source_sha256": "a1adb8ad0cb74c794cfa8c7285e8c68fcec91f3e29181c3a93c9ce98d75f527a",
+    "source_box": [
+      1210,
+      536,
+      1471,
+      959
+    ],
+    "scale": 0.4513064133016627,
+    "anchor_x": 1339.0,
+    "placement": [
+      36,
+      5
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      36,
+      5,
+      156,
+      199
+    ]
+  },
+  {
+    "state": "waiting",
+    "row": 6,
+    "column": 0,
+    "source_sha256": "7d19d9baaf9d29dc9526f306f13501d7a765ab30f4511611307bff0f76d4296b",
+    "source_box": [
+      75,
+      59,
+      350,
+      488
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 212.5,
+    "placement": [
+      34,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      34,
+      6,
+      158,
+      199
+    ]
+  },
+  {
+    "state": "waiting",
+    "row": 6,
+    "column": 1,
+    "source_sha256": "7d19d9baaf9d29dc9526f306f13501d7a765ab30f4511611307bff0f76d4296b",
+    "source_box": [
+      457,
+      59,
+      726,
+      488
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 591.5,
+    "placement": [
+      35,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      35,
+      6,
+      157,
+      199
+    ]
+  },
+  {
+    "state": "waiting",
+    "row": 6,
+    "column": 2,
+    "source_sha256": "7d19d9baaf9d29dc9526f306f13501d7a765ab30f4511611307bff0f76d4296b",
+    "source_box": [
+      823,
+      57,
+      1100,
+      490
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 961.0,
+    "placement": [
+      34,
+      5
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      34,
+      5,
+      159,
+      199
+    ]
+  },
+  {
+    "state": "waiting",
+    "row": 6,
+    "column": 3,
+    "source_sha256": "7d19d9baaf9d29dc9526f306f13501d7a765ab30f4511611307bff0f76d4296b",
+    "source_box": [
+      1213,
+      56,
+      1477,
+      488
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 1330.0,
+    "placement": [
+      43,
+      5
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      43,
+      5,
+      163,
+      199
+    ]
+  },
+  {
+    "state": "waiting",
+    "row": 6,
+    "column": 4,
+    "source_sha256": "7d19d9baaf9d29dc9526f306f13501d7a765ab30f4511611307bff0f76d4296b",
+    "source_box": [
+      74,
+      537,
+      373,
+      963
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 218.0,
+    "placement": [
+      31,
+      8
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      31,
+      8,
+      166,
+      199
+    ]
+  },
+  {
+    "state": "waiting",
+    "row": 6,
+    "column": 5,
+    "source_sha256": "7d19d9baaf9d29dc9526f306f13501d7a765ab30f4511611307bff0f76d4296b",
+    "source_box": [
+      444,
+      534,
+      718,
+      963
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 586.5,
+    "placement": [
+      32,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      32,
+      6,
+      156,
+      199
+    ]
+  },
+  {
+    "state": "waiting",
+    "row": 6,
+    "column": 6,
+    "source_sha256": "7d19d9baaf9d29dc9526f306f13501d7a765ab30f4511611307bff0f76d4296b",
+    "source_box": [
+      822,
+      534,
+      1101,
+      963
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 958.5,
+    "placement": [
+      34,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      34,
+      6,
+      160,
+      199
+    ]
+  },
+  {
+    "state": "waiting",
+    "row": 6,
+    "column": 7,
+    "source_sha256": "7d19d9baaf9d29dc9526f306f13501d7a765ab30f4511611307bff0f76d4296b",
+    "source_box": [
+      1197,
+      534,
+      1475,
+      963
+    ],
+    "scale": 0.4428904428904429,
+    "anchor_x": 1340.0,
+    "placement": [
+      31,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      31,
+      6,
+      157,
+      199
+    ]
+  },
+  {
+    "state": "running",
+    "row": 7,
+    "column": 0,
+    "source_sha256": "c5accd9388ade40a51d39ea19eab0fc25bb7117687b23fe51ed2489b4facd8e1",
+    "source_box": [
+      64,
+      50,
+      342,
+      495
+    ],
+    "scale": 0.42696629213483145,
+    "anchor_x": 198.0,
+    "placement": [
+      38,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      38,
+      6,
+      159,
+      199
+    ]
+  },
+  {
+    "state": "running",
+    "row": 7,
+    "column": 1,
+    "source_sha256": "c5accd9388ade40a51d39ea19eab0fc25bb7117687b23fe51ed2489b4facd8e1",
+    "source_box": [
+      451,
+      52,
+      728,
+      495
+    ],
+    "scale": 0.42696629213483145,
+    "anchor_x": 582.0,
+    "placement": [
+      39,
+      7
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      39,
+      7,
+      160,
+      199
+    ]
+  },
+  {
+    "state": "running",
+    "row": 7,
+    "column": 2,
+    "source_sha256": "c5accd9388ade40a51d39ea19eab0fc25bb7117687b23fe51ed2489b4facd8e1",
+    "source_box": [
+      833,
+      50,
+      1110,
+      495
+    ],
+    "scale": 0.42696629213483145,
+    "anchor_x": 966.0,
+    "placement": [
+      38,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      38,
+      6,
+      159,
+      199
+    ]
+  },
+  {
+    "state": "running",
+    "row": 7,
+    "column": 3,
+    "source_sha256": "c5accd9388ade40a51d39ea19eab0fc25bb7117687b23fe51ed2489b4facd8e1",
+    "source_box": [
+      1219,
+      50,
+      1495,
+      495
+    ],
+    "scale": 0.42696629213483145,
+    "anchor_x": 1350.0,
+    "placement": [
+      39,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      39,
+      6,
+      159,
+      199
+    ]
+  },
+  {
+    "state": "running",
+    "row": 7,
+    "column": 4,
+    "source_sha256": "c5accd9388ade40a51d39ea19eab0fc25bb7117687b23fe51ed2489b4facd8e1",
+    "source_box": [
+      69,
+      544,
+      360,
+      975
+    ],
+    "scale": 0.42696629213483145,
+    "anchor_x": 198.0,
+    "placement": [
+      40,
+      12
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      40,
+      12,
+      167,
+      199
+    ]
+  },
+  {
+    "state": "running",
+    "row": 7,
+    "column": 5,
+    "source_sha256": "c5accd9388ade40a51d39ea19eab0fc25bb7117687b23fe51ed2489b4facd8e1",
+    "source_box": [
+      444,
+      540,
+      717,
+      975
+    ],
+    "scale": 0.42696629213483145,
+    "anchor_x": 582.0,
+    "placement": [
+      36,
+      11
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      36,
+      11,
+      155,
+      199
+    ]
+  },
+  {
+    "state": "running",
+    "row": 7,
+    "column": 6,
+    "source_sha256": "c5accd9388ade40a51d39ea19eab0fc25bb7117687b23fe51ed2489b4facd8e1",
+    "source_box": [
+      832,
+      540,
+      1107,
+      975
+    ],
+    "scale": 0.42696629213483145,
+    "anchor_x": 966.0,
+    "placement": [
+      38,
+      11
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      38,
+      11,
+      158,
+      199
+    ]
+  },
+  {
+    "state": "running",
+    "row": 7,
+    "column": 7,
+    "source_sha256": "c5accd9388ade40a51d39ea19eab0fc25bb7117687b23fe51ed2489b4facd8e1",
+    "source_box": [
+      1216,
+      541,
+      1491,
+      975
+    ],
+    "scale": 0.42696629213483145,
+    "anchor_x": 1350.0,
+    "placement": [
+      38,
+      11
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      38,
+      11,
+      158,
+      199
+    ]
+  },
+  {
+    "state": "review",
+    "row": 8,
+    "column": 0,
+    "source_sha256": "43b79da4d6d6e9667d1f6867c681c5d6b6275ef114fcc268923f2f3c9d4eec69",
+    "source_box": [
+      74,
+      86,
+      338,
+      501
+    ],
+    "scale": 0.4600484261501211,
+    "anchor_x": 207.5,
+    "placement": [
+      33,
+      5
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      33,
+      5,
+      157,
+      199
+    ]
+  },
+  {
+    "state": "review",
+    "row": 8,
+    "column": 1,
+    "source_sha256": "43b79da4d6d6e9667d1f6867c681c5d6b6275ef114fcc268923f2f3c9d4eec69",
+    "source_box": [
+      471,
+      88,
+      741,
+      501
+    ],
+    "scale": 0.4600484261501211,
+    "anchor_x": 592.5,
+    "placement": [
+      39,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      39,
+      6,
+      166,
+      199
+    ]
+  },
+  {
+    "state": "review",
+    "row": 8,
+    "column": 2,
+    "source_sha256": "43b79da4d6d6e9667d1f6867c681c5d6b6275ef114fcc268923f2f3c9d4eec69",
+    "source_box": [
+      830,
+      92,
+      1097,
+      501
+    ],
+    "scale": 0.4600484261501211,
+    "anchor_x": 963.5,
+    "placement": [
+      33,
+      8
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      33,
+      8,
+      159,
+      199
+    ]
+  },
+  {
+    "state": "review",
+    "row": 8,
+    "column": 3,
+    "source_sha256": "43b79da4d6d6e9667d1f6867c681c5d6b6275ef114fcc268923f2f3c9d4eec69",
+    "source_box": [
+      1200,
+      87,
+      1480,
+      500
+    ],
+    "scale": 0.4600484261501211,
+    "anchor_x": 1339.0,
+    "placement": [
+      31,
+      6
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      31,
+      6,
+      163,
+      199
+    ]
+  },
+  {
+    "state": "review",
+    "row": 8,
+    "column": 4,
+    "source_sha256": "43b79da4d6d6e9667d1f6867c681c5d6b6275ef114fcc268923f2f3c9d4eec69",
+    "source_box": [
+      69,
+      565,
+      331,
+      976
+    ],
+    "scale": 0.4600484261501211,
+    "anchor_x": 207.0,
+    "placement": [
+      31,
+      7
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      31,
+      7,
+      154,
+      199
+    ]
+  },
+  {
+    "state": "review",
+    "row": 8,
+    "column": 5,
+    "source_sha256": "43b79da4d6d6e9667d1f6867c681c5d6b6275ef114fcc268923f2f3c9d4eec69",
+    "source_box": [
+      452,
+      567,
+      744,
+      976
+    ],
+    "scale": 0.4600484261501211,
+    "anchor_x": 592.0,
+    "placement": [
+      30,
+      8
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      30,
+      8,
+      167,
+      199
+    ]
+  },
+  {
+    "state": "review",
+    "row": 8,
+    "column": 6,
+    "source_sha256": "43b79da4d6d6e9667d1f6867c681c5d6b6275ef114fcc268923f2f3c9d4eec69",
+    "source_box": [
+      828,
+      567,
+      1095,
+      976
+    ],
+    "scale": 0.4600484261501211,
+    "anchor_x": 962.0,
+    "placement": [
+      33,
+      8
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      33,
+      8,
+      159,
+      199
+    ]
+  },
+  {
+    "state": "review",
+    "row": 8,
+    "column": 7,
+    "source_sha256": "43b79da4d6d6e9667d1f6867c681c5d6b6275ef114fcc268923f2f3c9d4eec69",
+    "source_box": [
+      1209,
+      568,
+      1472,
+      976
+    ],
+    "scale": 0.4600484261501211,
+    "anchor_x": 1340.5,
+    "placement": [
+      34,
+      9
+    ],
+    "flight_lift": 0,
+    "frame_bbox": [
+      34,
+      9,
+      158,
+      199
+    ]
+  }
+]

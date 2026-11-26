@@ -1,0 +1,20 @@
+FROM node:24.18.0-bookworm-slim@sha256:cb4e8f7c443347358b7875e717c29e27bf9befc8f5a26cf18af3c3dec80e58c5 AS downloader
+# nosh-http-capture-ca-secret=v1
+ARG NOSH_HTTP_CAPTURE=0
+ARG NOSH_HTTP_CAPTURE_CA_FILE=/usr/local/share/ca-certificates/nosh-http-capture.crt
+RUN --mount=type=secret,id=nosh-http-ca \
+    if [ "$NOSH_HTTP_CAPTURE" = 1 ]; then install -D -m 0444 /run/secrets/nosh-http-ca /usr/local/share/ca-certificates/nosh-http-capture.crt; update-ca-certificates; fi
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates zstd && rm -rf /var/lib/apt/lists/*
+ARG FETCH_REVISION
+FROM downloader AS codex-install
+RUN test -n "$FETCH_REVISION" && export CODEX_HOME=/opt/codex CODEX_INSTALL_DIR=/usr/local/bin CODEX_NON_INTERACTIVE=true && curl -fsSL https://chatgpt.com/codex/install.sh -o /tmp/install.sh && sh /tmp/install.sh && mkdir -p /out/bin /out/opt/codex && cp -aL /opt/codex/packages /out/opt/codex/ && codex_entrypoint="$(readlink -f /usr/local/bin/codex)" && printf '%s\n' "${codex_entrypoint#/opt/codex/}" > /out/entrypoint.txt && /usr/local/bin/codex --version > /out/version.txt
+FROM scratch AS codex
+COPY --from=codex-install /out/ /
+FROM downloader AS antigravity-install
+RUN test -n "$FETCH_REVISION" && curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/install.sh && bash /tmp/install.sh && mkdir -p /out/bin && cp -L /root/.local/bin/agy /out/bin/ && /out/bin/agy --version > /out/version.txt
+FROM scratch AS antigravity
+COPY --from=antigravity-install /out/ /
+FROM downloader AS ollama-install
+RUN test -n "$FETCH_REVISION" && curl -fsSL https://ollama.com/install.sh -o /tmp/install.sh && sh /tmp/install.sh && mkdir -p /out/bin /out/lib && cp -L /usr/local/bin/ollama /out/bin/ && cp -aL /usr/local/lib/ollama /out/lib/ && /out/bin/ollama --version > /out/version.txt
+FROM scratch AS ollama
+COPY --from=ollama-install /out/ /

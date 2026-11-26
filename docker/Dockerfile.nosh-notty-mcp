@@ -1,0 +1,5 @@
+# Services are bundled only in Notty-derived images.
+ARG NOSH_IMAGE=nosh:latest
+FROM ${NOSH_IMAGE}
+RUN test -f /app/server.js && test -f /app/scripts/nosh-services.mjs
+LABEL io.notty.feature.notty-mcp="true"

@@ -1,0 +1,53 @@
+{
+  "note": "User-supplied artwork. spritesheet.png is the installed atlas. Other PNGs are retained source/reference assets; original prompts and packing transforms were not supplied.",
+  "assets": [
+    {
+      "path": "previews/Adorable Red Devil Eight-Pose Animation Sheet-4.png",
+      "sha256": "d50a3120ceeb110fb53adffda6917f7af2674b6dfe2d8a075d1f286c063afe0a"
+    },
+    {
+      "path": "previews/Adorable Red Devil Eight-Pose Run Cycle.png",
+      "sha256": "369e062aa0ce0a42b734c3c6ef01235997377dc632e84f62234c0ac3338019a4"
+    },
+    {
+      "path": "previews/Adorable red devil animation sheet-3.png",
+      "sha256": "7dd9bba3e264b181fbf22fe0c42eef60e80bb51db7e4085b04a868551c2dcd08"
+    },
+    {
+      "path": "previews/Adorable red devil eight-pose run cycle-2.png",
+      "sha256": "c86396d0f66cccae56f5abab2e6fc80417db236614a2e64a09d9591ca05a971c"
+    },
+    {
+      "path": "previews/Busy Red Devil Animation Sheet-1.png",
+      "sha256": "55e78d766db74545ef1340784b32c9be945979b43b66bc13efc5c82a5726a56c"
+    },
+    {
+      "path": "previews/Eight-Pose Red Devil Animation Sheet-2.png",
+      "sha256": "8b190e04b325bb8c7c2cda3a25b75f17225c7ececebc5ac7711a81fb55223d1c"
+    },
+    {
+      "path": "previews/Eight-Pose Waving Red Devil Sheet.png",
+      "sha256": "7b08977dc81e31610862b712f5ab59cb8afe28e1c8de97557da794a802f8c937"
+    },
+    {
+      "path": "previews/Eight-pose red devil jumping sheet-1.png",
+      "sha256": "d9e6aab52109224d900b0b95ae0c4e384e1a8581b9aeee86dcb702225f39bbc1"
+    },
+    {
+      "path": "previews/Tiny Red Daemon Idle Sprite Sheet.png",
+      "sha256": "dc9b5852739411fd8f22df4f0310b0343e0cbe008e27aa2ed33572f055970cf1"
+    },
+    {
+      "path": "previews/spritesheet (1).png",
+      "sha256": "309f0168512bd8ada828ed31b07777bf8bb050dd978dd5b582000ad3456b7aeb"
+    },
+    {
+      "path": "spritesheet-upgraded.png",
+      "sha256": "309f0168512bd8ada828ed31b07777bf8bb050dd978dd5b582000ad3456b7aeb"
+    },
+    {
+      "path": "spritesheet.png",
+      "sha256": "309f0168512bd8ada828ed31b07777bf8bb050dd978dd5b582000ad3456b7aeb"
+    }
+  ]
+}

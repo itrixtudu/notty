@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/ghostty-org/ghostty.git",
+  "revision": "049014df16c49d0e313f2bcb3fb62edd62fab8f2",
+  "zigVersion": "0.16.0",
+  "nodeImage": "node:24.18.0-trixie-slim@sha256:ae91dcc111a68c9d2d81ff2a17bda61be126426176fde6fe7d08ab13b7f50573",
+  "blueprintMinimum": "0.16.0",
+  "adwaitaMinimum": "1.5",
+  "note": "Pinned before the Blueprint 0.20 requirement; Debian trixie supplies the required GTK, libadwaita and Blueprint versions."
+}

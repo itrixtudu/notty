@@ -1,0 +1,170 @@
+{
+  "version": 1,
+  "scope": "Nosh launch and image-build diagnostic coverage in the current source checkout",
+  "coverageMeaning": {
+    "tailored": "The originating check supplies observed facts, an explanation, next steps, and an expected result.",
+    "boundaryFallback": "Caught operational failures without tailored diagnostics retain the available error and suggest inspection; they do not claim an established cause or an automatic repair.",
+    "limitation": "This is an inventory of affected front doors and representative categories, not a claim that every source refusal has a tailored explanation. Argument-parser errors, uncaught internal failures, and external tools can still produce their own output."
+  },
+  "sharedBehavior": {
+    "pythonRenderer": "lib/nosh/diagnostics.py",
+    "guardRenderer": "lib/guardd/diagnostics.js",
+    "fields": ["summary", "found", "why", "next_steps", "expected", "stage"],
+    "terminal": "Human errors go to stderr at CLI boundaries; machine-readable stdout remains separate. Existing status commands retain their output mode.",
+    "retainedReport": "NOSH_DIAGNOSTIC_FILE identifies a caller-created private, bounded report file for failure presentation; it is not forwarded into workloads.",
+    "redaction": "Shared renderers and structured diagnostic serialization redact common credential forms and escape terminal control characters. Arbitrary raw application logs are not globally transformed by this change.",
+    "policy": "Diagnostics do not authorize dependency acquisition, weaken admission, change isolation selection, or perform suggested repair commands."
+  },
+  "frontDoors": [
+    {
+      "id": "shell",
+      "entrypoints": ["scripts/nosh.sh", "scripts/nosh-source.sh", "scripts/nosh-diagnostic.py"],
+      "tailoredCategories": [],
+      "boundaryFallback": "Shell report_launch_failure/die paths render the original condition with configuration/help inspection guidance. A shell-only explanation remains available when Python is absent.",
+      "testFiles": ["tests/nosh-shell-diagnostics.test.py", "tests/nosh-launch-diagnostics.test.cjs"],
+      "liveVerification": "unverified"
+    },
+    {
+      "id": "setup-cli-dev-start",
+      "entrypoints": ["scripts/nosh-setup.py", "scripts/nosh-dev-session.py", "scripts/nosh-setup-start.py"],
+      "implementation": ["lib/nosh/setup/actions.py"],
+      "tailoredCategories": [
+        "existing container cannot be queried or inspected",
+        "existing container belongs to a different workspace, workload, or Guard session",
+        "existing container configuration or selected image does not match the requested session",
+        "container state cannot accept a shell",
+        "selected local image cannot be inspected",
+        "interrupted setup or session startup"
+      ],
+      "boundaryFallback": "Caught setup/session exceptions use shared diagnostics and workspace status inspection guidance. All remaining source checks are not individually tailored.",
+      "testFiles": ["tests/nosh-setup-actions.test.py", "tests/nosh-personal-defaults.test.py", "tests/nosh-launch-diagnostics.test.py"],
+      "liveVerification": "unverified"
+    },
+    {
+      "id": "setup-web",
+      "entrypoints": ["scripts/nosh-setup-web.py"],
+      "implementation": ["lib/nosh/setup/web_host.py", "lib/nosh/setup/web_backend.py"],
+      "tailoredCategories": ["missing Docker or local setup image", "expired setup link", "stale configuration revision", "interrupted action"],
+      "boundaryFallback": "The browser preserves action output and exit status in private bounded job history.",
+      "testFiles": ["tests/nosh-setup-web-host.test.py", "tests/nosh-setup-web-backend.test.py"],
+      "liveVerification": "unverified: Docker and browser automation unavailable in implementation environment"
+    },
+    {
+      "id": "paired-runtime",
+      "entrypoints": ["scripts/nosh-pair.py"],
+      "implementation": ["lib/nosh/runtime_pair.py"],
+      "tailoredCategories": [
+        "Docker operation failed or timed out",
+        "selected image declares implicit entrypoint or volumes",
+        "service image ABI differs from the required ABI"
+      ],
+      "boundaryFallback": "Remaining caught pair errors retain the condition and suggest inspecting existing containers before retrying.",
+      "testFiles": ["tests/nosh-runtime-pair.test.py", "tests/nosh-runtime-pair.test.cjs"],
+      "liveVerification": "unverified"
+    },
+    {
+      "id": "codex-state",
+      "entrypoints": ["scripts/codex-state.py"],
+      "implementation": ["lib/nosh/codex_resources.py"],
+      "tailoredCategories": [
+        "unsafe profile lock directory",
+        "missing credentials or unsupported writable configuration",
+        "prepared input generation changed",
+        "lease worker exited or launch command failed",
+        "interrupted protected launch"
+      ],
+      "boundaryFallback": "Remaining caught resource errors retain the condition. Worker diagnostics cross the JSON result channel and are rendered by the caller; progress stays separate from the container ID result.",
+      "testFiles": ["tests/codex-state.test.py", "tests/nosh-launch-diagnostics.test.py"],
+      "liveVerification": "unverified"
+    },
+    {
+      "id": "codex-container-and-tool-policy",
+      "entrypoints": ["scripts/nosh-codex-container.py", "scripts/nosh-tool-policy.py"],
+      "implementation": ["lib/nosh/codex_launch.py"],
+      "tailoredCategories": [
+        "protected image declares implicit volumes",
+        "mounted Codex resource differs from its manifest",
+        "Docker operation failed"
+      ],
+      "boundaryFallback": "Caught policy and verification failures use shared diagnostics with container or configuration inspection guidance. Remaining policy rejection checks preserve their admission behavior.",
+      "testFiles": ["tests/codex-state.test.py", "tests/nosh-runtime-pair.test.py", "tests/nosh-launch-diagnostics.test.py"],
+      "liveVerification": "unverified"
+    },
+    {
+      "id": "guard",
+      "entrypoints": ["scripts/nosh-guard.mjs"],
+      "implementation": ["lib/guardd/diagnostics.js", "lib/guardd/client.js", "lib/guardd/server.js", "lib/guardd/health.js", "lib/guardd/runner-spec.js", "lib/guardd/egress-manager.js"],
+      "tailoredCategories": [
+        "selected mode host prerequisites fail",
+        "runner or egress image ABI mismatch",
+        "configured egress image missing locally",
+        "runtime identity verification failed with retained exit, removal, and log evidence",
+        "standalone ingress enforcement backend unavailable"
+      ],
+      "boundaryFallback": "Other Guard failures retain allowlisted structured evidence and suggest doctor/runs inspection without guessing a remedy. Diagnostic fields survive the daemon response and client boundary.",
+      "testFiles": ["tests/nosh-guard-launch-diagnostics.test.cjs", "tests/nosh-guard-runtime-diagnostics.test.cjs", "tests/guard-client.test.cjs"],
+      "liveVerification": "unverified"
+    },
+    {
+      "id": "qemu-session",
+      "entrypoints": ["scripts/qemu/session.py"],
+      "tailoredCategories": [
+        "virtiofsd exited or export socket did not become ready",
+        "supervisor exited before readiness",
+        "session startup deadline exceeded",
+        "interrupted waiting command"
+      ],
+      "progress": "Uses the supervisor's recorded stage immediately and every ten seconds while waiting, without changing startup deadlines.",
+      "boundaryFallback": "Caught QEMU errors use shared diagnostics. Supervisor errors persist structured diagnostics in status; startup failures include session-scoped status/log commands and preserve established causes when supplied.",
+      "testFiles": ["tests/qemu-startup-diagnostics.test.py", "tests/qemu-startup-diagnostics.test.cjs", "tests/qemu-audit-transport.test.py", "tests/codex-state.test.py"],
+      "liveVerification": "unverified"
+    },
+    {
+      "id": "image-build",
+      "entrypoints": ["scripts/nosh-image.py"],
+      "implementation": ["lib/nosh/image_build/contract.py", "lib/nosh/image_build/coordinator.py", "lib/nosh/image_build/qemu.py", "lib/nosh/image_build/rootless.py"],
+      "tailoredCategories": [
+        "requested timeout or resource limit exceeds the host ceiling",
+        "no available backend satisfies the selected policy/platform/network requirements",
+        "host resource containment prerequisites unavailable",
+        "prepared QEMU descriptor missing or disk size/checksum changed",
+        "QEMU or private BuildKit startup readiness failed"
+      ],
+      "boundaryFallback": "Other caught build failures include build ID, backend, cleanup state, artifact location, and existing image logs/status commands. Structured diagnostics persist in the manifest and are rendered by text status; JSON status remains JSON.",
+      "testFiles": ["tests/qemu-startup-diagnostics.test.py", "tests/nosh-image-core.test.py", "tests/nosh-image-build-qemu.test.py", "tests/nosh-image-rootless.test.py"],
+      "liveVerification": "unverified"
+    }
+  ],
+  "verification": {
+    "finalFocusedRun": {"passed": 25, "failed": 0, "skipped": 0, "log": "/tmp/notty-diagnostics-focused-tests.log", "countMeaning": "Node test entries; Python suite wrappers exercise additional cases internally."},
+    "finalSupplementalChecks": "Two additional Node tests passed for the updated workdir output and closed Guard dependency graph. Shell syntax, JSON inventory validation and git diff --check passed.",
+    "originalSilentWait": "Not reproduced against the user's live workload. Fixture worker lifecycle and coalesced stage/result delivery pass; real future waits now identify the last reported stage without changing deadlines or ownership.",
+    "testFileMeaning": "Listed files are coverage references, not an assertion that every file or case was executed successfully in this session.",
+    "confirmedQemuImageTests": {
+      "environment": "Existing nosh:latest container, repository mounted read-only, network disabled, no pulls",
+      "results": [
+        {"file": "tests/qemu-startup-diagnostics.test.py", "passed": 7},
+        {"file": "tests/nosh-image-core.test.py", "passed": 22},
+        {"file": "tests/nosh-image-build-qemu.test.py", "passed": 22},
+        {"file": "tests/nosh-image-rootless.test.py", "passed": 15},
+        {"file": "tests/qemu-audit-transport.test.py", "passed": 22}
+      ]
+    },
+    "liveLaunches": "Full launcher/Guard/QEMU lifecycles remain unverified against real services.",
+    "dockerMountSmoke": {
+      "status": "passed",
+      "environment": "Two offline nosh:latest containers as container root; synthetic inputs and state under /tmp only",
+      "verified": ["credential/config reads", "overwrite and append rejected with EROFS", "writable persistent state", "host edits and atomic credential replacement visible after container recreation"],
+      "limitation": "Direct mount semantics only; not proof of full launcher admission, authentication with real tokens, alias exclusion, append-only logs, Guard or QEMU enforcement."
+    },
+    "broadSuiteComparison": {
+      "environment": "Disposable writable container copies, offline, existing node_modules, node test concurrency 4",
+      "baseline": {"tests": 1499, "passed": 1454, "failed": 41, "skipped": 4},
+      "implementationRun": {"tests": 1508, "passed": 1464, "failed": 40, "skipped": 4},
+      "note": "The implementation run exposed one old-prefix assertion for the intentionally changed workdir error; that test was updated to assert the diagnostic layout. Other failing test names also occur in the baseline. These counts describe the comparison run, not a clean release gate."
+    },
+    "productionImageRebuild": "unverified",
+    "fullReleaseAudit": "Not run: it audits a clean committed release archive and acquires fresh dependencies. This work remains uncommitted and no dependencies were acquired.",
+    "knownBlockers": ["Historical TUI verification was blocked; Textual has since been retired. Web container and browser acceptance are tracked in docs/nosh-setup.md."]
+  }
+}
